@@ -1223,6 +1223,18 @@ export async function runSummaryChecks({ base, token, check, skip, proj, smokeDi
   const d = JSON.parse((await get(base, `/api/session/${IDS.onDisk}`, H)).body);
   check('the summary is kept and shown with the session', d.aiSummary?.text === '- stub summary: the widget was fixed');
 
+  // #232: a run stopped by its budget has an empty result and says why in
+  // `errors`; the page and the ledger must both carry that reason. After the
+  // checks above, which count ledger entries by position.
+  await fs.writeFile(path.join(stub, 'mode'), 'budget-stop');
+  const stopped = await postRaw(base, `/api/session/${IDS.onDisk}/summarize`, {}, H);
+  const stoppedBody = (() => { try { return JSON.parse(stopped.body); } catch { return {}; } })();
+  const stoppedEntry = JSON.parse(await fs.readFile(ledgerFile, 'utf8')).entries.at(-1);
+  check('a summary stopped by its budget says so, on the page and in the ledger (#232)',
+    stopped.status === 502 && /maximum budget/.test(stoppedBody.message || '') && /maximum budget/.test(stoppedEntry?.error || '') && stoppedEntry?.ok === false,
+    JSON.stringify({ status: stopped.status, message: stoppedBody.message, ledger: stoppedEntry?.error }));
+  await fs.writeFile(path.join(stub, 'mode'), 'ok');
+
   const list = JSON.parse((await get(base, `/api/sessions?dir=${encodeURIComponent(proj)}`, H)).body);
   check('a kept card still shows its AI summary after the transcript is gone',
     list.expired.find((e) => e.sessionId === IDS.expired)?.aiSummary?.text === '- kept summary');

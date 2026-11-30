@@ -373,6 +373,19 @@ export function ledgerUsage(result, model) {
 }
 
 /**
+ * Why a finished `claude -p` run failed, or '' when its JSON says nothing. A
+ * run stopped by --max-budget-usd has `is_error`, an EMPTY `result` and the
+ * reason in `errors` (observed 2026-11-28, Claude Code 2.1.332: "Reached
+ * maximum budget ($0.00001)"), so reading `result` alone recorded no reason
+ * (#232). Both the summary and naming read it here.
+ */
+export function runFailureText(result) {
+  if (typeof result?.result === 'string' && result.result) return result.result;
+  if (Array.isArray(result?.errors)) return result.errors.filter((e) => typeof e === 'string' && e).join('; ');
+  return '';
+}
+
+/**
  * Asks for one session name. Resolves with claude's JSON result; naming.js
  * reserves the attempt in the ledger before calling and records the outcome.
  */
@@ -422,7 +435,7 @@ async function summarize(model) {
     digestChars: digest.chars,
     truncated: digest.truncated,
     ok: Boolean(result && !result.is_error && typeof result.result === 'string'),
-    error: failure ? clip(failure.message, 300) : result?.is_error ? clip(String(result.result || ''), 300) : null,
+    error: failure ? clip(failure.message, 300) : result?.is_error ? clip(runFailureText(result), 300) : null,
   };
   await putLedgerEntry(entry);
   if (!entry.ok) {

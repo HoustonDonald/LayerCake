@@ -34,7 +34,7 @@ import { codexConversation } from './codex.js';
 import { onTurnEnd, turnOpenFor } from './ingest.js';
 import { GENERATED_MAX, isProtected, isTaskTurn, readName, resolveName, transcriptSource, updateName, usefulTitle } from './names.js';
 import { getReader } from './sessions.js';
-import { NAMING_BUDGET_USD, NAMING_CALIBRATION, NAMING_MAX_OUTPUT_TOKENS, SUMMARY_MODEL, ledgerUsage, nameWithClaude, withModelSlot } from './summaries.js';
+import { NAMING_BUDGET_USD, NAMING_CALIBRATION, NAMING_MAX_OUTPUT_TOKENS, SUMMARY_MODEL, ledgerUsage, nameWithClaude, runFailureText, withModelSlot } from './summaries.js';
 import { acquireToolUse } from './tool-use.js';
 
 export const DAILY_LIMIT = 20;
@@ -323,7 +323,7 @@ export function createNaming({ onNamed = () => {}, onCodexThread = () => {} } = 
       }
       const ok = Boolean(result && !result.is_error && typeof result.result === 'string');
       // A run stopped by its budget has an empty result and says why in `errors`.
-      if (!ok) failure = failure || String(result?.result || (Array.isArray(result?.errors) && result.errors.join('; ')) || 'The naming run failed.');
+      if (!ok) failure = failure || runFailureText(result) || 'The naming run failed.';
       entry = {
         ...entry, ...ledgerUsage(result, SUMMARY_MODEL), status: 'done', at: new Date().toISOString(),
         durationMs: Date.now() - started, ok, error: ok ? null : failure.slice(0, 300),
