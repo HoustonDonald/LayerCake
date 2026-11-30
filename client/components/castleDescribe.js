@@ -24,7 +24,7 @@ export function sessionName(state, sessionId) {
 /** Who named the session, shown under its name (#179). */
 function namedBy(state, sessionId) {
   const by = state?.sessions?.find((x) => x.sessionId === sessionId)?.titleBy;
-  return by === 'claude-code' ? 'named by Claude Code' : by === 'you' ? 'your title' : null;
+  return by === 'claude-code' ? 'named by Claude Code' : by === 'you' ? 'your title' : by === 'ai-name' ? 'AI name' : null;
 }
 
 const PLACES = { gate: 'at the gate', 'beyond-gate': 'down the road', village: 'in Hollowmere', wilds: 'in the Wilds', outside: 'at the Citadel', sept: 'at the Sept', perch: 'on the Frostwall' };

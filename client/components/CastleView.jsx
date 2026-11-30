@@ -396,7 +396,7 @@ function EventLog({ log, state, map }) {
                 <span className="log-dot" style={{ background: SESSION_COLOURS[(index.get(e.sessionId) ?? 0) % SESSION_COLOURS.length] }} />
                 {e.agentId ? 'K' : 'M'}
               </td>
-              <td>{e.tool || e.kind}</td>
+              <td className="log-tool">{e.tool || e.kind}</td>
               <td className="log-summary">{e.summary}</td>
               <td>{e.where || ''}</td>
               <td className={e.verdict?.startsWith('failed') ? 'log-bad' : 'dim'}>{e.verdict || ''}</td>
@@ -429,7 +429,9 @@ function CastleContent({ scanId, projectDir, tool, onTool, onOpenTerminal, termi
     const sessions = reportedState.sessions.map((session) => {
       const terminal = byId.get(session.terminalId);
       if (!terminal?.running) return { ...session, terminalId: null };
-      return { ...session, title: terminalTitle(terminal), titleBy: terminal.title ? 'you' : null, identity: terminalIdentity(terminal) };
+      const source = terminal.name?.source;
+      const titleBy = source === 'you' || source === 'custom' ? 'you' : source === 'ai' ? 'claude-code' : source === 'auto' ? 'ai-name' : null;
+      return { ...session, title: terminalTitle(terminal), titleBy, identity: terminalIdentity(terminal) };
     });
     return { ...reportedState, sessions };
   }, [reportedState, terminals]);

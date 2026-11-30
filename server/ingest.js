@@ -133,6 +133,34 @@ const CASTLE_EVENTS = new Set([
  */
 const AGENT_REF_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const castleListeners = new Set();
+const turnEndListeners = new Set();
+
+/**
+ * Called with { tool, sessionId } when a session reports that its main agent
+ * finished a turn (the Stop hook): automatic naming's only trigger (#221). Not
+ * a subagent's stop, a failed stop or a Codex interrupt: none of those is a
+ * completed turn.
+ */
+export function onTurnEnd(listener) {
+  turnEndListeners.add(listener);
+  return () => turnEndListeners.delete(listener);
+}
+
+function turnEnded(tool, sessionId, body) {
+  if (str(body.hook_event_name) !== 'Stop' || str(body.agent_id)) return;
+  for (const listener of turnEndListeners) {
+    try {
+      listener({ tool, sessionId });
+    } catch {
+      /* a listener's failure never reaches the hook */
+    }
+  }
+}
+
+/** True while a session's own reports say a turn is open: a reply may still be streaming. */
+export function turnOpenFor(tool, sessionId) {
+  return sessionFor(tool === 'codex' ? `codex:${sessionId}` : sessionId)?.s.turnOpen === true;
+}
 
 /** Called with a session id each time a Castle record is kept; castle.js schedules its push. */
 export function onCastleRecord(listener) {
@@ -640,6 +668,7 @@ function applyPost(l, kind, body, at) {
   if (changed || l.persistError) persist(l);
   if (event !== 'SessionEnd') bindTerminalSession(l.id, id, kind === 'statusline' || event === 'SessionStart');
   if (kind === 'hook') {
+    turnEnded('claude', id, body);
     try {
       keepForCastle(s, id, body, at);
     } catch {
@@ -684,6 +713,8 @@ function applyCodexPost(l, body, at) {
     return;
   }
   if (event !== 'SessionEnd') bindTerminalSession(l.id, rawId);
+  // Read from the post itself: an Interrupt is renamed Stop below, and is not a completed turn.
+  turnEnded('codex', rawId, body);
   if (event === 'SessionEnd') {
     s.ended = true;
     s.endedAt = at;

@@ -69,9 +69,21 @@ export function shortSessionId(session) {
   return (session.sessionId || session.id).replace(/^codex:/, '').slice(0, 8);
 }
 
+/** A terminal's name as the server resolved it (names.js), or the neutral one until it has. */
 export function terminalTitle(terminal) {
-  return terminal.title || `${toolLabel(terminal.tool)} ${shortSessionId(terminal)}`;
+  return terminal.name?.title || (terminal.tool === 'codex' ? 'New Codex session' : 'New Claude session');
 }
+
+/** Where a shown name came from, in words, by the server's `source`. */
+export const NAME_SOURCES = {
+  you: 'Your name',
+  custom: 'Your title in Claude Code',
+  provider: 'Name from Codex',
+  auto: 'AI name',
+  ai: 'Title by Claude Code',
+  'first-prompt': 'First prompt',
+  neutral: 'No task yet',
+};
 
 export function terminalIdentity(terminal) {
   return [toolLabel(terminal.tool), terminal.branch, shortSessionId(terminal)].filter(Boolean).join(' · ');

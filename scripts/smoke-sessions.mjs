@@ -653,6 +653,52 @@ export async function runLaunchChecks({ base, port, token, check, scanId, proj, 
       JSON.stringify(r.console?.args?.slice(-4)) === JSON.stringify(['--resume', resumeId, '--settings', r.settingsPath]),
     `status ${resumed.status} ${JSON.stringify(rArgv)}`);
 
+  // #226: Claude background sessions keep a process after their terminal closes.
+  // Native attach reconnects to that process; resume must still reject a second writer.
+  const backgroundId = 'b2260000-0000-4000-8000-000000000001';
+  const background = idleProcess();
+  await minimalTranscript(path.join(claudeData, 'projects', projectSlug(proj)), backgroundId, proj, 'Background fixture to attach');
+  const backgroundStart = cimStart(background.pid, 'filetime');
+  await fs.writeFile(path.join(claudeData, 'sessions', `${background.pid}.json`), JSON.stringify({
+    pid: background.pid, sessionId: backgroundId, cwd: proj, status: 'idle', kind: 'bg', version: '2.1.330',
+    ...(backgroundStart ? { procStart: backgroundStart } : {}),
+  }));
+  const backgroundDetail = JSON.parse((await get(base, `/api/session/${backgroundId}?scanId=${encodeURIComponent(scanId)}`, H)).body);
+  check('a verified live background session offers attach while duplicate resume remains blocked (#226)',
+    backgroundDetail.live?.kind === 'bg' && backgroundDetail.attach?.ok === true &&
+      backgroundDetail.resume?.ok === false && backgroundDetail.resume.code === 'ERUNNING');
+  const attachPath = `/api/session/${backgroundId}/attach`;
+  const attachFilesBefore = await launchFiles();
+  const attached = await postRaw(base, attachPath, { scanId }, H);
+  const attachment = attached.status === 200 ? JSON.parse(attached.body) : null;
+  check('attach uses the existing ID and fixed native attach argv without new session or hook settings (#226)',
+    attachment?.dryRun === true && attachment.sessionId === backgroundId &&
+      JSON.stringify(attachment.console?.args?.slice(-2)) === JSON.stringify(['attach', backgroundId]) &&
+      attachment.argv.includes(claudeProgram) && !attachment.argv.includes('--resume') && !attachment.argv.includes('--session-id') &&
+      !attachment.argv.includes('--settings') && (await launchFiles()) === attachFilesBefore,
+    `status ${attached.status}`);
+  const attachDenied = {
+    unauthenticated: await postRaw(base, attachPath, { scanId }),
+    noScan: await postRaw(base, attachPath, { scanId: 'gone' }, H),
+    otherProject: await postRaw(base, attachPath, { scanId: hostileScanId }, H),
+    foreground: await postRaw(base, `/api/session/${IDS.onDisk}/attach`, { scanId }, H),
+    stopped: await postRaw(base, `/api/session/${resumeId}/attach`, { scanId }, H),
+    unknown: await postRaw(base, `/api/session/${IDS.undiscovered}/attach`, { scanId }, H),
+    duplicateResume: await postRaw(base, '/api/launch', { scanId, resume: backgroundId }, H),
+  };
+  check('attach refuses unauthorized, unknown, wrong-project, foreground and stopped sessions (#226)',
+    attachDenied.unauthenticated.status === 403 && attachDenied.noScan.status === 404 &&
+      codeOf(attachDenied.otherProject) === 'ENOTHERE' && codeOf(attachDenied.foreground) === 'ENOTBACKGROUND' &&
+      codeOf(attachDenied.stopped) === 'ENOTBACKGROUND' && attachDenied.unknown.status === 404 &&
+      codeOf(attachDenied.duplicateResume) === 'ERUNNING' && (await launchFiles()) === attachFilesBefore,
+    JSON.stringify(Object.fromEntries(Object.entries(attachDenied).map(([k, value]) => [k, `${value.status} ${codeOf(value)}`]))));
+  await new Promise((resolve) => { background.once('exit', resolve); background.kill(); });
+  const stoppedBackground = JSON.parse((await get(base, `/api/session/${backgroundId}?scanId=${encodeURIComponent(scanId)}`, H)).body);
+  const staleAttach = await postRaw(base, attachPath, { scanId }, H);
+  check('a stopped background process switches from attach to resume and stale attach clicks are refused (#226)',
+    stoppedBackground.live === null && stoppedBackground.attach?.ok === false && stoppedBackground.resume?.ok === true &&
+      staleAttach.status === 409 && codeOf(staleAttach) === 'ENOTBACKGROUND');
+
   const launched = await postRaw(base, '/api/launch', { scanId, screen: { width: 2560, height: 1440 } }, H);
   const l = launched.status === 200 ? JSON.parse(launched.body) : null;
   check('launch (dry run) returns its argv', l?.dryRun === true && Array.isArray(l.argv), `status ${launched.status}`);

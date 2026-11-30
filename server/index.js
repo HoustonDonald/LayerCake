@@ -61,8 +61,9 @@ try {
   process.exit(1);
 }
 const PORT = server.address().port;
-process.once('SIGINT', () => { closeTerminals(); process.exit(0); });
-process.once('SIGTERM', () => { closeTerminals(); process.exit(0); });
+const stop = async () => { closeTerminals(); await Promise.all([app.locals.toolUpdates.stop(), app.locals.naming.stop()]); process.exit(0); };
+process.once('SIGINT', stop);
+process.once('SIGTERM', stop);
 
 // How a launch finds this server and checks it is its user's (#198). A data
 // folder that cannot hold it costs only that: the address below still works.

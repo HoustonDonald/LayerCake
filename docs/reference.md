@@ -21,6 +21,8 @@ npm run app        # build if stale, serve, and open a chromeless app window
 npm start          # same without the window: open the address it prints, key included
 npm run build:exe  # one-file Windows app, no Node needed to run it: dist\LayerCake.exe
 npm run smoke:terminal  # fixture CLIs through the terminal API and mixed Castle
+npm run smoke:projects  # project preferences, allowlists, and concurrent process working folders
+npm run smoke:updates   # isolated CLI updater commands, preferences, scheduling and process cleanup
 ```
 
 ## Requirements
@@ -42,7 +44,43 @@ Code.
 | Git, GitHub CLI | No | LayerCake never runs them. Where it needs a project's git facts it reads the `.git` folder as files, and a project with none just shows less. |
 | Node.js | For the CLI and for running from source | The exe needs nothing installed. |
 
-Open the app, type a project directory, press Scan.
+Open the app, choose **Open project**, enter a working directory, and press **Open**.
+
+## Project workspaces
+
+Each open folder has a project tab and its own Explorer, Flattened, Snapshots, Sessions and Castle
+navigation. The header and window title name the active project and its full working folder. A
+branch is shown when an embedded session has supplied it. Matching folder names use full paths in
+their tabs. Separate worktrees and explicitly opened subfolders remain separate workspaces.
+Use Left/Right or Home/End on a project tab to switch with the keyboard; **Switch project** appears
+when more than five projects are open. Up to 32 project tabs can be kept open.
+
+Project tabs show running session counts or how many sessions are waiting. **All sessions** groups
+running terminals by their launch folder. Selecting one activates its project and terminal together.
+Switching projects leaves the other projects' processes running. The session strip shows terminals
+launched in the selected working folder; the existing history and Castle views can also include
+sessions started in its subfolders.
+
+**New session** opens the project's launch controls. **New Claude Code** and **New Codex** name the
+destination folder beside them. A launch keeps that destination if you switch projects before it
+finishes; the new terminal appears in its original project without taking the foreground back.
+**User Settings** is application-wide and labels its shared scope.
+
+LayerCake remembers the open folders, active folder, view, tool, selected file, and session-history
+scope, tool filter and selection in its own preferences. Existing last-folder preferences migrate
+to one open project. Restoring projects starts no CLI processes. An unsaved editor asks before
+switching or closing projects; canceling keeps the editor open. Draft contents are not persisted.
+
+Only the active project's configuration is monitored. Background project tabs state that monitoring
+is paused, and returning offers a configuration refresh. Pending file-change notices stay with
+their project. Shared user or ancestor configuration changes mark affected cached projects stale.
+The server retains eight scan results; returning to an evicted scan reacquires that project's scan,
+and a launch verifies its scan before starting. Renewing a scan does not stop terminal processes.
+
+Closing a project with running terminals offers **Keep project open**, **End sessions and close**,
+and **Move sessions to Windows Terminal and close**. A move ends the embedded process and resumes
+its saved chat; a step or prompt in progress is lost. If a move fails, the project stays open and
+reports it. Closing LayerCake uses its existing keep-on-close chooser, grouped by project.
 
 Two surfaces, split by the job they do:
 
@@ -543,6 +581,12 @@ that tree is a restore target, and a backup the restore can overwrite is not a b
   (`same` / `changed` / `missing` / `error`), then choose what to put back. Changed files and files
   gone from disk are preselected and listed first, so undoing a delete is one click; identical ones
   are not, because restoring them is a write with no effect.
+  A changed or missing file also offers **Show diff**, a line-by-line comparison from the saved
+  snapshot copy to the current file (or empty content when it is gone). The view shows when the
+  snapshot was created, the source file's modification time when it was captured, and the current
+  modification time when available. These times provide context; LayerCake does not record the exact
+  moment a later edit happened or compare two snapshots as a historical change log. Binary, unreadable,
+  or over-limit current files may not have a text diff.
   Files Claude Code rewrites as it runs, `~/.claude.json` and the plugin manifests, are never
   preselected: they nearly always differ, and rolling one back rolls back Claude Code's own state.
   The CLI leaves them out the same way unless `--only` names one by its full path or file name
@@ -594,9 +638,10 @@ is working, so a blank bar would be ambiguous between "nothing changed" and "not
 The gap count is there for the same reason: silently skipping an ancestor would turn "no events"
 into false reassurance.
 
-**Nothing re-scans on its own.** A scan replaces the lineage, which would swap the file under an
-open editor and discard whatever was typed into it. The bar reports and you decide; if the editor
-has unsaved work, Rescan asks again before discarding it.
+**Configuration changes do not trigger a re-scan.** The bar reports and you decide; if the editor
+has unsaved work, Rescan asks before discarding it. Opening a restored project or recovering an
+expired scan can scan that folder automatically. A dirty editor keeps its draft and asks for a
+manual refresh when its scan expires.
 
 **What raises an event.** A path the scan already knows about, present or absent, plus any new file
 or folder inside one of the `.claude/` subtrees (`agents/`, `skills/`, `commands/`, `hooks/`,
@@ -706,6 +751,42 @@ seconds during a session, so it appears in the bar often. It is reported rather 
 because it genuinely is config the tool tracks, and hiding a tracked file would be the worse lie.
 Mute it in the bar to keep it counted without it lighting the bar.
 
+## CLI updates
+
+In **User Settings**, **CLI updates** has separate **Automatically update Claude Code** and
+**Automatically update Codex** options. Both start off. Enabling one asks LayerCake to check and
+apply updates immediately, on the next startup, and every six hours while LayerCake is running.
+**Check and apply now** requests the same operation once without enabling the automatic option.
+Turning an option off stops future automatic attempts; an update already running finishes.
+These preferences control LayerCake, not Claude Code's own background auto-updater.
+
+LayerCake uses the CLI on PATH and its documented `claude update` or `codex update` command.
+The installed tool chooses its release channel, version limits and package-manager handling.
+Older CLIs without the update command, missing installations and installations requiring a
+separate package-manager update show guidance instead. The ChatGPT Store bundle is not updated
+by this feature; use the Microsoft Store for that installation. LayerCake does not add a second
+installation or request administrator access.
+
+An update waits while LayerCake is using that provider, including embedded sessions and short-lived
+CLI operations. Close external terminals before updating, including ones opened from LayerCake;
+LayerCake cannot reliably detect those sessions. Recent activity reports and new reporting launches
+provide limited deferral for external sessions, rather than a complete process-lifetime signal.
+Deferred requests are retried while LayerCake stays open.
+Starting a new operation for that tool during an update reports that the update must finish first.
+Other tools can continue running. Closing LayerCake stops new checks and waits for an update
+already in progress, subject to the updater's time limit.
+
+The panel shows the last attempt, result and executable version for this LayerCake run; these
+results reset on restart, while the two automatic-update preferences persist. After the update command finishes,
+LayerCake resolves the CLI again and reads `--version`. An unchanged version is reported as such;
+it does not prove a package-manager installation is current. A failed update is shown without
+claiming rollback. The update command has a five-minute limit; version and help probes each have
+a fifteen-second limit. A timeout tries to stop the updater process tree and reports when termination
+could not be confirmed. Checks run only while LayerCake is open; there is no Windows scheduled task.
+The CLI's updater may contact its update service and modify its installation. No AI prompt is sent.
+See the [Claude update documentation](https://code.claude.com/docs/en/setup#update-manually) and
+[Codex update documentation](https://learn.chatgpt.com/docs/cli/reference#codex-update).
+
 ## Codex configuration
 
 Choose **User Settings** and **Codex** to inspect user defaults without a project scan. In
@@ -725,23 +806,45 @@ Instruction files are discovered separately. LayerCake honors `CODEX_HOME`, pref
 `AGENTS.override.md` over `AGENTS.md`, and displays Markdown fallback files and the instruction
 byte limit. The running CLI decides which instructions it actually loads.
 
-The Codex history list requests stored threads through App Server. **More Codex chats** fetches the
-next page. To resume, scan the working directory on the saved chat and choose **Resume in Codex**.
+Session history combines Claude Code and Codex in one **Last active, newest first** list. Claude
+Code uses the last recorded activity in its transcript or kept card; Codex uses its thread's last
+update time. Viewing a history row does not change this order. Unknown activity times appear last.
+Each row has a provider symbol and an explicit **Claude Code** or **Codex** label. Deleted Claude
+transcripts and prompt-only records retain their labels in the combined list. Tool and project
+filters still apply.
+
+Codex history requests stored threads through App Server. **More Codex chats** fetches the next
+page and merges it into the timeline. The list says when older Codex chats remain unloaded; the
+ordering covers the sessions loaded so far. **Refresh history** refreshes the selected tools.
+To resume, choose **Resume in Codex**. A chat in another working directory offers
+**Open project and resume here**, which opens that folder's workspace and resumes in that folder.
 If the chat already has an embedded terminal, **Open terminal** returns to that process. Close a
 chat running outside LayerCake before resuming it here.
 
 ## Sessions
 
 **New Claude Code** and **New Codex** launch the installed CLI inside LayerCake by default.
-Each terminal shows its tool, working directory, branch when available, and short ID. A **Rename**
-label is stored for a saved chat once LayerCake knows its ID. For a new Codex chat, the opt-in
-activity hook supplies that ID. Terminal output and scrollback are kept in memory with a size limit.
+Each terminal shows its name, tool, working directory, branch when available, and short ID. For a
+new Codex chat, the opt-in activity hook supplies that ID. Terminal output and scrollback are kept
+in memory with a size limit. See [Session names](#session-names).
 
-Every open terminal has a **tab** below the main header, in every view. A tab carries the session's
+Embedded terminals advertise 256-color and true-color support. They omit the launcher's inherited
+`NO_COLOR` flag so a launcher using plain logs does not disable interactive CLI text colors.
+Explicit per-launch environment overrides still apply. This affects newly launched terminals;
+existing terminal processes retain their launch environment.
+
+Every open terminal has a **tab** below its project's header, in each project view. A tab carries the session's
 own colour along its top edge, its name, and one line saying what it is doing, then its tool and
 folder. Click a tab to bring its terminal to the front of **Sessions**, at the full width of the
 window; the **History** tab brings back the saved sessions, with the scope, filter and selection
-left as they were. A new terminal opens in front as its own tab.
+left as they were. A new terminal opens in front as its own tab while that project is still active.
+Opening a terminal or selecting its session tab puts keyboard focus in the terminal so you can type
+when its connection is ready. Returning to a project with its terminal selected does the same.
+Otherwise it stays in its originating project, visible from its project tab and **All sessions**.
+
+Claude Code tabs have a warm tint and Codex tabs a cool tint, with matching provider symbols and
+text labels. The top stripe still identifies the individual session; waiting tabs retain their
+amber highlight.
 
 The dot on a tab is the session's state. Hover a tab for the detail and for the rule that produced
 it; the rules are served with the states (`/api/terminal-states`).
@@ -811,8 +914,20 @@ input, resizing, and output use the same page key and loopback API as the rest o
 terminal view owns input while connected. Opening that terminal in a second window transfers input
 to the new view.
 
-The **Sessions** tab shows Claude Code sessions: every one still on disk for the scanned project
-(or for all projects), newest first, with the running ones marked. For the selected session:
+The **Sessions** history includes Claude Code transcripts still on disk for the scanned project
+(or for all projects), mixed with the loaded Codex chats by last activity, with running Claude
+sessions marked.
+
+If Claude Code moved a session into the background, closing its embedded terminal does not mean
+the background process stopped. For a verified running background session in the scanned project,
+the history detail offers **Attach in Windows Terminal**. This runs `claude attach <session-id>`
+against the existing process, without submitting a prompt, creating another session or replacing
+its reporting settings. Without Windows Terminal it opens a console window. Closing the attachment
+leaves Claude's background session running. Stop it through Claude Code if you want it to end.
+Once the process stops, refresh the detail to use **Resume in Claude**. A running foreground session
+still refuses a duplicate resume; select its existing terminal instead.
+
+A selected session also offers:
 
 - **Summary card:** its title (yours, else the one Claude Code generated, else the first prompt),
   Claude Code's own "while you were away" recaps, and counts: prompts, tool calls and failures,
@@ -860,7 +975,8 @@ Where it comes from, and what that means:
   pid the system reused after a crash does not read as a running session. That answer is cached for
   60 s per pid, so a reuse inside that minute can read live until it refreshes.
 
-**Usage.** Everything above reads files and spends no Claude usage. The one exception is the
+**Usage.** Everything above reads files and spends no Claude usage. There are two exceptions:
+[automatic session names](#automatic-session-names), off until you turn them on, and the
 **Summarize with AI** button: on a click, and only then, it runs `claude -p` on Claude Haiku 4.5
 over the session's prompts and visible replies, stripped of Claude Code's own context (no tools,
 MCP servers, CLAUDE.md or plugins) so the call carries little besides the session. It finds Claude
@@ -870,7 +986,92 @@ path, so a `claude.cmd` in a project folder is never picked up (#191); "Start Cl
 the same way. With neither installed, both say so and start nothing. An estimate is shown before; the actual usage Claude Code reports is recorded after. Measured: a small session cost
 $0.004 at list price (1,091 tokens in, 583 out), and summarizing all 42 sessions on this machine once
 was estimated at under a dollar. On a subscription this draws on your plan limits, not a bill. Every
-run is listed in "LayerCake's own Claude usage", kept apart from the sessions it summarizes.
+run is listed in "LayerCake's own Claude usage", kept apart from the sessions it summarizes, with
+naming attempts counted beside the summaries.
+
+### Session names
+
+A chat has one name, and every place shows the same one: its tab and terminal header, **All
+sessions**, History and the session detail, the close chooser, the Castle and `layercake session`.
+A name belongs to the chat, not to its terminal: after `/clear` or `/resume` the terminal shows the
+other chat's own name, and none of the last one's. The first of these that exists is shown, with
+where it came from:
+
+| Shown as | The name |
+|---|---|
+| **Your name** | One you saved in LayerCake. It stays until you choose otherwise. |
+| **Your title in Claude Code**, **Name from Codex** | Claude Code's `/rename`, or a Codex thread name. Codex does not record whether you or Codex chose a thread name, so any is kept. Measured 2026-11-28 on one machine: 16 of 17 saved Codex chats had one. |
+| **AI name** | One automatic naming made (below), with when. |
+| **Title by Claude Code** | The title Claude Code generated. |
+| **First prompt** | The first prompt that states a task. "resume", "continue", "yes" and the like do not. |
+| **No task yet** | "New Claude session" or "New Codex session". |
+
+**Rename** is on an open terminal's header and on a saved session's detail (1 to 80 characters).
+**Keep this name** pins the AI or Claude Code title shown. **Use automatic name**, on a name that is
+yours or was kept as yours, hands that chat back to automatic naming; with naming off it leads to
+the setting instead and turns nothing on. A name is saved before it is shown, so one that cannot be
+saved is reported and not displayed. It is kept in LayerCake's data folder
+(`terminal-labels\<tool>\<session id>.json`), never in the tool's own files, so `/rename` in Claude
+Code and `claude --resume`'s list do not see it. It outlives the transcript. The file also carries
+the shown name as `title`, which a LayerCake from before this reads.
+
+#### Automatic session names
+
+**User Settings, Session names, Automatically name sessions** is off by default. Turning it on lets
+LayerCake use your Claude plan or API billing without asking again for each name. **Also name Codex
+sessions using Claude** is a second choice, also off: it sends excerpts of Codex conversations to
+Anthropic. A Codex chat that already has a Codex name keeps it unless you choose **Use automatic
+name** for that chat.
+
+- **When.** Only after a completed reply that a session LayerCake started reports: an embedded
+  terminal, or **Start Claude here**. A Codex session must also share its activity. Sessions you
+  started yourself are not named, and neither are old ones: opening History asks for nothing. A
+  subagent finishing, a failed turn and an interrupt are not completed replies.
+- **Which turns.** One attempt for each newest request that states a task. "continue" and "yes" ask
+  for nothing new; an unnamed resumed chat can be named from its earlier requests. A chat is asked
+  about at most once every 10 minutes. Nothing is queued for later: the next completed reply after
+  that considers the newest work. The model may answer that the current name still fits.
+- **Limits.** 20 attempts a local day across LayerCake, failed and interrupted ones included,
+  counted from the usage ledger; each is written there before it is sent. An unreadable ledger
+  stops naming. One model run at a time, so a summary you click waits for a naming call already
+  running (it has 60 s at most). A sign-in or usage-limit error pauses naming until you turn it off
+  and on, or restart LayerCake.
+- **What is sent.** The current name, the first task (up to 600 characters), and the latest 3
+  requests that state a task with their replies (up to 1,200 and 800 characters each, keeping both
+  ends of a longer one), plus the last exchange if it only continued. No tool calls, command output
+  or configuration files; text you pasted into a prompt is part of the prompt. For Codex, LayerCake
+  asks the installed Codex App Server for the thread's name, its first message and its newest 8
+  turns in the summary view, and drops message parts that begin with `<`, which is context Codex
+  adds.
+- **The call.** `claude -p` with a fixed argv: the `haiku` model, `--safe-mode`, `--tools ""`, no
+  session saved, its own system prompt, `--max-budget-usd 0.02`, a 60 s timeout, and, set through
+  `CLAUDE_CODE_EFFORT_LEVEL`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS` and `CLAUDE_CODE_MAX_RETRIES`, low
+  effort, at most 1,024 output tokens a reply and one retry of a failed request.
+- **What bounds a call's cost.** The input and the output cap, not the budget. Claude Code checks the
+  budget after a reply, so it stops further spending and does not cap the first: given $0.00001, a
+  call spent $0.00023 and then stopped. The output cap is per reply, and Claude Code asks again when
+  a reply is cut off at it: with a cap of 1 it made 4 requests, then failed. Both measured
+  2026-11-28 with Claude Code 2.1.332. Whether the effort setting changes anything, and what the
+  retry setting does, were not measured.
+- **Measured cost.** 2026-11-28, nine real calls on made-up conversations, the `haiku` alias running
+  Claude Haiku 5.5: $0.0003 to $0.0007 each at list price, 2,700 to 4,700 tokens in, 6 to 278 out,
+  1.8 to 2.9 s. The largest input sent was 7,660 characters. Twenty at $0.0007 are about 1.4 cents a
+  day. Most of these calls read part of their prompt from the cache the one before left; a call on
+  its own pays more for that part (reasoned from the same figures: about $0.001 at the largest). On
+  a subscription naming draws on plan limits. Your model and prices can differ. The usage ledger
+  records what Claude Code reports for each attempt.
+- **What the replies were like.** On those nine, each answered as intended: a name for a first task
+  and for a resumed one, KEEP for a question, a correction with a test run, a brief detour and
+  continuing work, a new name for a new goal and for a two-word new task, and a name for the real
+  task when a prompt quoted an instruction to ignore. One run of each, all made up: that is not a
+  measure of quality on real conversations.
+- **What is accepted.** One line of 3 to 48 characters and at most 8 words, or KEEP. Control and
+  direction characters, markup, links, prose, generic names and a leading "Resume" are refused, and
+  the name stays. The same request is not sent again.
+- **A late answer is dropped** if naming was turned off since it was asked (even if it is on
+  again), if you chose a name meanwhile, or if a newer task has arrived. One that arrives while a
+  reply is streaming waits for that reply to finish and is checked again. Its usage stays recorded.
+- Turning the feature off stops further calls and keeps the names already made.
 
 ### Starting Claude from LayerCake
 
@@ -895,8 +1096,8 @@ when:
   nothing to resume);
 - the transcript is in the folder Claude Code keeps for the scanned directory, because
   `claude --resume` looks a session up by the directory it starts in. A session started in a
-  subfolder of the project is listed under "This project" but refused, with a note to scan that
-  folder. The check is where LayerCake found the transcript, not the folder a transcript record
+  subfolder of the project is listed under "This project" and offers **Open project and resume here**
+  to scan and launch from that folder. The check is where LayerCake found the transcript, not the folder a transcript record
   names;
 - the session is not running (by its pid file, or a launched session's live reports): a second
   Claude Code on the same session would write into the same transcript.
@@ -973,7 +1174,7 @@ Things to know:
 - Workspace trust not yet accepted, `--safe-mode`, or a managed hook policy silence both channels;
   the session view says so rather than showing stale numbers.
 
-LayerCake's own data (summary cards, AI summaries, the usage ledger) lives in
+LayerCake's own data (summary cards, AI summaries, session names, the usage ledger) lives in
 `%LOCALAPPDATA%\LayerCake\data`, never under `~/.claude`. Override it with `LAYERCAKE_APPDATA_DIR`,
 and the Claude data folder read for sessions with `LAYERCAKE_CLAUDE_DATA_DIR`.
 
@@ -1308,9 +1509,12 @@ that the castle sees.
 
 - Binds `127.0.0.1` only, never `0.0.0.0`.
 - LayerCake's own code makes no outbound network requests, and its own HTTP traffic stays on
-  loopback. It has no telemetry and no update check.
+  loopback. It has no telemetry. Optional CLI update checks run the installed tools' updaters.
   That is a statement about LayerCake, not about everything that runs because of it. Data can still
-  reach a network in four ways, and you decide each one:
+  reach a network through these features, and you decide each one:
+  - **CLI updates**, when you enable a tool's automatic option or choose **Check and apply now**,
+    run that installed CLI's updater. The updater can download and install new versions through
+    its normal distribution service. Automatic checks occur only while LayerCake is running.
   - **Summarize with AI** runs `claude -p` on your click, and only then. Claude Code sends the
     session's prompts and visible replies to Anthropic, as it does for any session, and the run
     counts against your own Claude usage (see [Sessions](#sessions)). LayerCake opens no connection
@@ -1333,9 +1537,13 @@ that the castle sees.
 - LayerCake starts few processes, each with a fixed command line: the browser for its window;
   `reg.exe` during a scan, to read Claude Code's policy from the registry; and Windows PowerShell
   5.1, to read the start times of running processes so a reused process id cannot pass for a
-  running session, and, when Codex is not on PATH, to look for the ChatGPT Store package. The rest
-  start only when you ask: `claude -p` for an AI summary; the Codex App Server for the Codex view
-  and history; and the chosen CLI for a session, in an embedded terminal, or in Windows Terminal
+  running session, and, when Codex is not on PATH, to look for the ChatGPT Store package. The Codex
+  App Server is also asked for a thread's name and newest turns when an embedded Codex session
+  completes a reply. The rest start only when you ask: `claude -p` for an AI summary, or for
+  [automatic session names](#automatic-session-names) once you turn them on; the Codex App Server
+  for the Codex view and history; the installed CLI's version, help and update commands for optional CLI updates
+  (with `taskkill.exe` on Windows to stop an updater process tree exceeding its limits);
+  and the chosen CLI for a session, in an embedded terminal, or in Windows Terminal
   (or, without it, a console window) (see [Sessions](#sessions)).
 - `/ingest/<launch>/<secret>/…` accepts the status line and hooks of a session LayerCake launched,
   on a listener of its own at a fixed port, 5177 (`LAYERCAKE_INGEST_PORT` moves it; #200), not on the
@@ -1454,7 +1662,10 @@ server/
   sessions.js    session discovery (the allowlist), running sessions, retention
   history.js     prompt history; pasted content never leaves it
   health.js      session health state, with its rules
-  summaries.js   free summary cards; the opt-in AI summary (claude -p)
+  summaries.js   free summary cards; every claude -p run (AI summary, session name)
+  names.js       a session's saved name and the one rule for which name shows
+  naming.js      automatic names: when to ask, the limits, whether an answer still applies
+  name-routes.js /api/session-name
   appdata.js     LayerCake's own data store, written through atomicWrite
   session-routes.js  /api/sessions, /api/session/*, /api/history, /api/usage
   launch.js      Start Claude here and Resume in Claude: Windows Terminal + per-session --settings
@@ -1472,6 +1683,7 @@ scripts/
   smoke.mjs           end to end test over the real HTTP API
   smoke-sessions.mjs  its session part: a synthetic Claude data folder and checks
   smoke-castle.mjs    its Castle part: hooks, transcripts, castle.json, the fold
+  smoke-naming.mjs    session names, with a stand-in claude: npm run smoke:naming
   make-icon.mjs       draws desktop/layercake.ico; run by hand, the .ico is committed
 desktop/
   window.js      the app window: browser, profile, isolation flags, error page

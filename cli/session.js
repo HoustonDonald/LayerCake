@@ -2,12 +2,14 @@
  * `layercake session`: the health of a directory's current Claude Code session,
  * from the terminal. Reads the same normalized model the browser does, through
  * the server modules directly, never over HTTP. Reads files only: no Claude
- * usage, ever (AI summaries are a browser action).
+ * usage, ever (AI summaries are a browser action, and automatic naming runs
+ * only in the app). A name either one saved is shown.
  */
 
 import { computeHealth } from '../server/health.js';
 import { samePathKey } from '../server/paths.js';
 import { discoverSessions, getReader, liveSessions, retentionDays } from '../server/sessions.js';
+import { applyName, readName } from '../server/names.js';
 import { sessionCard } from '../server/summaries.js';
 import { elide, out, padEnd, paint, plural, shortenPath, termWidth, width } from './format.js';
 
@@ -65,12 +67,17 @@ async function sessionsIn(dir) {
     if (!reader.model.cwd || samePathKey(reader.model.cwd) !== key) continue;
     rows.push({
       reader,
-      card: sessionCard(reader.model, { size: reader.size, mtimeMs: reader.mtimeMs }, retention),
+      card: applyName(sessionCard(reader.model, { size: reader.size, mtimeMs: reader.mtimeMs }, retention), await readName('claude', info.sessionId)),
       live: live.find((l) => l.sessionId === info.sessionId) || null,
     });
   }
   return rows.sort((a, b) => String(b.card.lastAt || '').localeCompare(String(a.card.lastAt || '')));
 }
+
+const NAME_SOURCES = {
+  you: 'your name', custom: 'your title', auto: 'AI name', ai: 'title by Claude Code',
+  'first-prompt': 'first prompt', neutral: 'no task yet',
+};
 
 const STATE_PAINT = { error: paint.red, warning: paint.yellow, working: paint.green, idle: (s) => s, offline: paint.dim };
 
@@ -97,7 +104,7 @@ export async function runSession(dir, { list = false, home }) {
   const label = health.states.find((s) => s.state === health.state)?.label || health.state;
   const c = health.context;
 
-  labelled(`${paint.bold('Session')}   ${card.title}  ${paint.dim(card.titleSource === 'ai' ? '(title by Claude Code)' : card.titleSource === 'custom' ? '(your title)' : '(first prompt)')}`);
+  labelled(`${paint.bold('Session')}   ${card.title}  ${paint.dim(`(${NAME_SOURCES[card.titleSource] || card.titleSource})`)}`);
   labelled(`${paint.bold('State')}     ${(STATE_PAINT[health.state] || ((s) => s))(label)}  ${paint.dim(health.reasons.join('; '))}`);
   labelled(`${paint.bold('Model')}     ${model.modelName || model.modelId || Object.keys(model.models)[0] || '-'}${model.effort ? `, effort ${model.effort}` : ''}${model.permissionMode ? `, ${model.permissionMode} mode` : ''}  ${paint.dim(`Claude Code ${model.version || '?'}`)}`);
   if (c.tokens != null) {

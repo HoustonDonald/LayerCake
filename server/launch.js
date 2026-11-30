@@ -32,6 +32,7 @@ import { writeLaunch } from './appdata.js';
 import { STATUS_REFRESH_S, endLaunchSessions, registerLaunch } from './ingest.js';
 import { WINDOWS_POWERSHELL, encodeCommand, psQuote, psWildcardEscape, winArgQuote } from './powershell.js';
 import { CLAUDE_NOT_FOUND, resolveClaudeCommand } from './summaries.js';
+import { acquireToolUse } from './tool-use.js';
 
 /** Documented hook events worth showing (docs: hooks, as of Claude Code 2.1.283). */
 export const HOOK_EVENTS = [
@@ -188,7 +189,7 @@ function startInConsole(plan) {
  * a version forked anyway, the new id arrives with its first report, as after
  * a /clear (#22).
  */
-export async function prepareClaude({ dir, port, resume = null, external = false }) {
+async function prepareClaudePlan({ dir, port, resume = null, external = false }) {
   if (external) refuseTerminalSeparator(dir);
   // The program wt starts: claude.exe's absolute path when it is on PATH, else
   // node plus the npm shim's script (#6). Never a bare name, which the console
@@ -218,12 +219,30 @@ export async function prepareClaude({ dir, port, resume = null, external = false
   return { launchId: id, sessionId, settingsPath, program, reportsActivity: true, ended: () => endLaunchSessions(id, 'terminal closed') };
 }
 
-export async function launchClaude({ dir, port, screen, resume = null }) {
-  const plan = await prepareClaude({ dir, port, resume, external: true });
-  return launchExternal({ ...plan, dir, screen, tool: 'claude' });
+export async function prepareClaude(options) {
+  const release = acquireToolUse('claude');
+  try { return await prepareClaudePlan(options); } finally { release(); }
 }
 
-export async function launchExternal({ dir, screen, tool, program, launchId, sessionId, settingsPath }) {
+export async function launchClaude({ dir, port, screen, resume = null }) {
+  const release = acquireToolUse('claude');
+  try {
+    const plan = await prepareClaude({ dir, port, resume, external: true });
+    return await launchExternal({ ...plan, dir, screen, tool: 'claude' });
+  } finally { release(); }
+}
+
+/** Attach a terminal client to an existing background Claude session, without changing its hooks (#226). */
+export async function attachClaude({ dir, sessionId }) {
+  const release = acquireToolUse('claude');
+  try {
+    const claude = await resolveClaudeCommand();
+    if (!claude) throw Object.assign(new Error(CLAUDE_NOT_FOUND), { status: 400 });
+    return await launchExternal({ dir, tool: 'claude', sessionId, program: [...claude, 'attach', sessionId] });
+  } finally { release(); }
+}
+
+async function startExternal({ dir, screen, tool, program, launchId, sessionId, settingsPath }) {
   refuseTerminalSeparator(dir);
   for (const part of program) refuseTerminalSeparator(part, 'a launch argument');
   const label = tool === 'claude' ? 'Claude' : 'Codex';
@@ -256,4 +275,9 @@ export async function launchExternal({ dir, screen, tool, program, launchId, ses
   });
   if (!started) await startInConsole(fallback);
   return { launchId, sessionId, terminal: started ? 'windows-terminal' : 'console' };
+}
+
+export async function launchExternal(options) {
+  const release = acquireToolUse(options.tool);
+  try { return await startExternal(options); } finally { release(); }
 }

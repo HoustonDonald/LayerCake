@@ -52,6 +52,11 @@ async function request(url, options = {}) {
     err.status = res.status;
     err.code = payload?.code || null;
     err.details = payload?.details || null;
+    if (err.code === 'ESCANGONE') {
+      const scanId = new URL(url, window.location.href).searchParams.get('scanId') ||
+        (typeof options.body === 'string' ? JSON.parse(options.body).scanId : null);
+      if (scanId) window.dispatchEvent(new CustomEvent('layercake-scan-expired', { detail: scanId }));
+    }
     throw err;
   }
   return payload;
@@ -67,6 +72,32 @@ export function savePrefs(patch) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
+  });
+}
+
+/** Automatic session naming (#221): what is on, what it has used, and why it is not naming. */
+export function getNaming() {
+  return request('/api/naming');
+}
+
+/** `action` is "rename" with a title, or "auto" to hand the name back to automatic naming. */
+export function setSessionName(tool, sessionId, action, title) {
+  return request(`/api/session-name/${tool}/${encodeURIComponent(sessionId)}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, title }),
+  });
+}
+
+export function getToolUpdates() {
+  return request('/api/tool-updates');
+}
+
+export function applyToolUpdate(tool) {
+  return request(`/api/tool-updates/${encodeURIComponent(tool)}`, { method: 'POST' });
+}
+
+export function attachClaudeSession(sessionId, scanId) {
+  return request(`/api/session/${encodeURIComponent(sessionId)}/attach`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scanId }),
   });
 }
 
@@ -131,6 +162,10 @@ export function scan(dir) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ dir }),
   });
+}
+
+export function getScanStatus(scanId) {
+  return request(`/api/scan/${encodeURIComponent(scanId)}`);
 }
 
 export function readFile(scanId, filePath) {
@@ -320,7 +355,7 @@ export function getHistory(id) {
   return request(`/api/history/${encodeURIComponent(id)}`);
 }
 
-/** The one call in the app that spends Claude usage. Only ever from a click. */
+/** Spends Claude usage. Only ever from a click; the one other spender is automatic naming, on the server. */
 export function summarizeSession(id) {
   return post(`/api/session/${encodeURIComponent(id)}/summarize`, {});
 }

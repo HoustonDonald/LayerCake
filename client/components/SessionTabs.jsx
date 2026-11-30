@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 
 import { duration, terminalIdentity, terminalTitle, toolLabel } from '../sessionFormat.js';
+import ProviderIcon from './ProviderIcon.jsx';
 
 /**
  * One tab per open embedded terminal, under the header in every view (#207).
@@ -9,7 +10,8 @@ import { duration, terminalIdentity, terminalTitle, toolLabel } from '../session
  * with the rule that produced it, and an inferred state says so.
  *
  * The colours are the server's small index per terminal turned into a hue
- * here. They tell tabs apart; the dot's own colour is the state.
+ * here. They tell tabs apart; the dot's own colour is the state. Provider
+ * symbols, labels and a warm/cool background distinguish Claude Code and Codex.
  */
 const TAB_COLORS = ['#b4540a', '#1f6feb', '#8250df', '#0a7f7a', '#bf3989', '#57741a', '#c93c37', '#4d5bd6'];
 const STATE_LABEL = { waiting: 'Waiting for you', working: 'Working', idle: 'Idle', unknown: 'Not reporting' };
@@ -43,14 +45,15 @@ export default function SessionTabs({ terminals, selectedId, historySelected, on
         const label = `${t.activity?.inferred ? 'Likely waiting' : STATE_LABEL[state]}${since && now - since >= 5000 ? ` ${duration(now - since)}` : ''}`;
         const selected = t.id === selectedId;
         return (
-          <div key={t.id} className={`session-tab st-${state}${selected ? ' selected' : ''}`} style={{ '--tab': tabColor(t) }}>
+          <div key={t.id} className={`session-tab provider-${t.tool} st-${state}${selected ? ' selected' : ''}`} style={{ '--tab': tabColor(t) }}>
             <button role="tab" aria-selected={selected} className="session-tab-main" onClick={() => onSelect(t.id)}
-              title={[terminalIdentity(t), t.cwd, t.activity?.detail, rule(state)].filter(Boolean).join('\n')}>
+              title={[terminalTitle(t), terminalIdentity(t), t.cwd, t.activity?.detail, rule(state)].filter(Boolean).join('\n')}>
               <span className="session-tab-name">
                 <span className={`tab-dot st-${state}`} aria-hidden="true" />
+                <ProviderIcon tool={t.tool} />
                 <strong>{terminalTitle(t)}</strong>
               </span>
-              <span className="session-tab-sub"><span className="session-tab-state">{label}</span> · {toolLabel(t.tool)} · {folderName(t.cwd)}</span>
+              <span className="session-tab-sub">{toolLabel(t.tool)} · <span className="session-tab-state">{label}</span> · {folderName(t.cwd)}</span>
             </button>
             {onKeep &&<button className={`tab-keep${t.keep ? ' on' : ''}`} aria-pressed={Boolean(t.keep)} onClick={() => onKeep(t.id, !t.keep)}
               title={t.keep

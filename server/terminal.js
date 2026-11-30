@@ -5,8 +5,10 @@ import { createRequire } from 'node:module';
 import { getAsset, isSea } from 'node:sea';
 import path from 'node:path';
 
-import { installTerminalRuntime, writeTerminalLabel } from './appdata.js';
+import { installTerminalRuntime } from './appdata.js';
 import { readGitState } from './gitstate.js';
+import { isValidManual, setManualName } from './names.js';
+import { acquireToolUse } from './tool-use.js';
 
 const MAX_ACTIVE = 16;
 const MAX_FINISHED = 8;
@@ -34,8 +36,8 @@ async function loadPty() {
 }
 
 function view(t) {
-  const { id, tool, cwd, title, sessionId, startedAt, exitCode, launchId, reportsActivity, activitySeen, branch, lastOutputAt, keep, color } = t;
-  return { id, tool, cwd, title, sessionId, startedAt, exitCode, launchId, reportsActivity, activitySeen, branch, lastOutputAt, keep, color, running: !t.finished };
+  const { id, tool, cwd, name, sessionId, startedAt, exitCode, launchId, reportsActivity, activitySeen, branch, lastOutputAt, keep, color } = t;
+  return { id, tool, cwd, name, sessionId, startedAt, exitCode, launchId, reportsActivity, activitySeen, branch, lastOutputAt, keep, color, running: !t.finished };
 }
 
 export function listTerminals() {
@@ -55,8 +57,12 @@ function forgetFinished() {
   }
 }
 
-/** Prepare and spawn under a reservation so two Resume clicks cannot open the same chat. */
-export async function startTerminal({ tool, cwd, resume, prepare, title }) {
+/**
+ * Prepare and spawn under a reservation so two Resume clicks cannot open the
+ * same chat. `providerSource` is what a resumed Codex thread already offers as
+ * a name; a Claude Code transcript is read as needed.
+ */
+export async function startTerminal({ tool, cwd, resume, prepare, providerSource = null }) {
   const key = resume ? `${tool}:${resume}` : randomUUID();
   if (reserved.has(key) || (resume && [...terminals.values()].some((t) => !t.finished && t.tool === tool && t.sessionId === resume))) {
     throw problem('This chat already has an open terminal.', 409, 'ERUNNING');
@@ -64,6 +70,7 @@ export async function startTerminal({ tool, cwd, resume, prepare, title }) {
   if (shuttingDown || reserved.size + [...terminals.values()].filter((t) => !t.finished).length >= MAX_ACTIVE) {
     throw problem('Close an embedded terminal before opening another.', 409, 'ETERMINALLIMIT');
   }
+  const releaseTool = acquireToolUse(tool);
   reserved.add(key);
   try {
     let driver;
@@ -81,18 +88,25 @@ export async function startTerminal({ tool, cwd, resume, prepare, title }) {
     }
     let pty;
     try {
+      // A launcher's NO_COLOR also suppresses interactive CLI styling (#216),
+      // even with TERM/COLORTERM set. Drop only that inherited flag; explicit
+      // per-launch overrides still take precedence below.
+      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'NO_COLOR'));
       // Use the bundled ConPTY implementation. The alternative Windows
       // backend forks a Node helper via process.execPath, which in SEA is us.
-      pty = driver.spawn(exe, args, { cwd, env: { ...process.env, ...plan.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
+      pty = driver.spawn(exe, args, { cwd, env: { ...env, ...plan.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
         cols: 100, rows: 28, useConpty: true, useConptyDll: true });
     } catch {
       plan.dispose?.();
       throw problem('Windows could not start this CLI in the embedded terminal.', 503, 'ENOPTY');
     }
     const t = {
-      id: randomUUID(), tool, cwd, title, sessionId: plan.sessionId || resume || null, startedAt: new Date().toISOString(),
+      // `name` is the resolved name of the chat in this terminal now (names.js),
+      // filled in by session-routes.js. `pendingName` is one typed before the
+      // chat had an id to save it under.
+      id: randomUUID(), tool, cwd, name: null, pendingName: null, providerSource, sessionId: plan.sessionId || resume || null, startedAt: new Date().toISOString(),
       launchId: plan.launchId || null, reportsActivity: Boolean(plan.reportsActivity),
-      pty, output: '', listeners: new Set(), finished: false, exitCode: null, closing: false, labelQueue: Promise.resolve(),
+      pty, output: '', listeners: new Set(), finished: false, exitCode: null, closing: false,
       controller: null, attached: false, branch: null,
       activitySeen: false, dispose: plan.dispose, ended: plan.ended, exited: null, markExited: null,
       lastOutputAt: null,
@@ -131,6 +145,7 @@ export async function startTerminal({ tool, cwd, resume, prepare, title }) {
     return view(t);
   } finally {
     reserved.delete(key);
+    releaseTool();
   }
 }
 
@@ -140,16 +155,50 @@ export function bindTerminalSession(launchId, sessionId, switchSession = false) 
   const first = !terminal.activitySeen;
   terminal.activitySeen = true;
   const changed = terminal.sessionId !== sessionId && (switchSession || !terminal.sessionId);
-  if (changed) terminal.sessionId = sessionId;
+  if (changed) {
+    // A name belongs to a chat (#221). Another chat in this terminal (/clear,
+    // /resume) starts with none of the last one's: not its name, pin or title.
+    if (terminal.sessionId) {
+      terminal.name = null;
+      terminal.pendingName = null;
+      terminal.providerSource = null;
+    }
+    terminal.sessionId = sessionId;
+  }
   if (!first && !changed) return;
   send(terminal, 'state', view(terminal));
-  if (changed && terminal.title) queueLabel(terminal, sessionId, terminal.title).catch(() => {});
+  if (changed && terminal.pendingName) savePending(terminal);
 }
 
-function queueLabel(t, sessionId, title) {
-  const save = t.labelQueue.then(() => writeTerminalLabel(t.tool, sessionId, title));
-  t.labelQueue = save.catch(() => {});
-  return save;
+/** Saves a name typed before the chat had an id. It stays on the terminal, to be tried again, if it cannot be saved. */
+function savePending(t) {
+  const title = t.pendingName;
+  setManualName(t.tool, t.sessionId, title).then(() => {
+    if (t.pendingName === title) t.pendingName = null;
+  }).catch(() => {});
+}
+
+/**
+ * Sets the resolved name a terminal shows, and tells its stream when it
+ * changed. `sessionId` is the chat the name was worked out for: if the terminal
+ * has moved to another chat since (a /clear during the reads), it is not set.
+ */
+export function setTerminalName(id, sessionId, name) {
+  const t = terminals.get(id);
+  if (!t || t.sessionId !== sessionId || JSON.stringify(t.name) === JSON.stringify(name)) return;
+  t.name = name;
+  send(t, 'state', view(t));
+}
+
+/** What a Codex thread offers as a name, for the terminals showing that chat. */
+export function setProviderSource(tool, sessionId, source) {
+  for (const t of terminals.values()) if (t.tool === tool && t.sessionId === sessionId) t.providerSource = source;
+}
+
+/** What naming a terminal needs that the page does not: neither is part of view(). */
+export function terminalNameInputs(id) {
+  const t = terminals.get(id);
+  return { pending: t?.pendingName || null, providerSource: t?.providerSource || null };
 }
 
 function stop(t) {
@@ -193,7 +242,7 @@ export function closeTerminals() {
   }
 }
 
-export function registerTerminalRoutes(app, start, { states = async () => ({}), stateRules = [] } = {}) {
+export function registerTerminalRoutes(app, start, { states = async () => ({}), stateRules = [], nameTerminals = async () => {} } = {}) {
   const lookup = (req, res, next) => {
     const terminal = terminals.get(req.params.id);
     if (!terminal) return res.status(404).json({ message: 'This terminal has closed.', code: 'ENOTERMINAL' });
@@ -212,7 +261,11 @@ export function registerTerminalRoutes(app, start, { states = async () => ({}), 
   // The list carries each running terminal's state (#207); the rules that
   // produce it are served beside it, so the page can show them.
   // A state that cannot be worked out costs only that state, never the list.
+  // Names are brought up to date here too, so a title the provider changes
+  // (/rename in Claude Code) reaches the tabs (#223).
   app.get('/api/terminals', async (_req, res) => {
+    // An exited terminal is named once; after that only a rename changes it, which names it directly.
+    await nameTerminals(listTerminals().filter((t) => t.running || !t.name)).catch(() => {});
     const list = listTerminals();
     const found = await states(list).catch(() => ({}));
     res.json(list.map((t) => ({ ...t, activity: found[t.id] || null })));
@@ -224,7 +277,13 @@ export function registerTerminalRoutes(app, start, { states = async () => ({}), 
     send(req.terminal, 'state', view(req.terminal));
     res.json(view(req.terminal));
   }));
-  app.post('/api/terminals', route(async (req, res) => res.json(await start(req.body))));
+  app.post('/api/terminals', route(async (req, res) => {
+    const started = await start(req.body);
+    // A launch in another window is not a terminal here and has no name to fill in.
+    if (!started.id) return res.json(started);
+    await nameTerminals([started]).catch(() => {});
+    return res.json(findTerminal(started.id) || started);
+  }));
   app.get('/api/terminals/:id/stream', lookup, (req, res) => {
     const t = req.terminal;
     t.controller?.replace();
@@ -271,14 +330,13 @@ export function registerTerminalRoutes(app, start, { states = async () => ({}), 
   }));
   app.post('/api/terminals/:id/rename', lookup, route(async (req, res) => {
     const { title } = req.body || {};
-    if (typeof title !== 'string' || !title.trim() || title.length > 80 || /[\x00-\x1f\x7f]/.test(title)) {
-      throw problem('Use a task name from 1 to 80 characters.', 400, 'EBADTITLE');
-    }
+    if (!isValidManual(title)) throw problem('Use a task name from 1 to 80 characters.', 400, 'EBADTITLE');
     const t = req.terminal;
-    t.title = title.trim();
-    send(t, 'state', view(t));
-    if (t.sessionId) await queueLabel(t, t.sessionId, t.title);
-    res.json(view(t));
+    // Saved first: a name that could not be saved is not shown as if it were.
+    if (t.sessionId) await setManualName(t.tool, t.sessionId, title);
+    else t.pendingName = title.trim();
+    await nameTerminals([view(t)]);
+    return res.json(view(t));
   }));
   app.post('/api/terminals/:id/close', lookup, route((req, res) => {
     stop(req.terminal);

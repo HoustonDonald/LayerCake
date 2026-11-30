@@ -2,12 +2,13 @@
 
 See which Claude Code or Codex configuration applies to a project folder and where it comes from.
 Edit Claude Code configuration with a backup before every change. Start and switch between both
-tools' sessions in LayerCake's embedded terminal.
+tools' sessions in LayerCake's embedded terminal. Keep several projects open at once, each with its
+own configuration views and running sessions.
 
 ![The lineage view of a demo project: the levels from the user's folder down to the project, each with what it holds, and the project's CLAUDE.md open beside them](docs/images/lineage.png)
 
 Claude Code reads its configuration from many places: a managed policy, your user folder, plugins,
-and every folder from the drive root down to your project. LayerCake scans them all for one project
+and every folder from the drive root down to your project. LayerCake scans them for each project
 and shows you:
 
 - **The lineage:** each level in order, what it holds, and what was looked for and not found.
@@ -18,6 +19,8 @@ and shows you:
   Snapshots tab compares any snapshot with what is on disk now and restores it.
 - **Change alerts:** a note when a configuration file changes on disk while LayerCake is open.
 - **Sessions:** your Claude Code sessions in that project, with their prompts, context use and health.
+- **Project workspaces:** switch project tabs while sessions keep running. The active project's full
+  path stays visible; **All sessions** switches to a session and its project together.
 - **Codex:** user and project settings, instructions, skills, hooks, and local chat history.
 - **The Castle:** a live picture of both tools at work, where each part of your checkout is a room
   that lights up as sessions work in it.
@@ -45,7 +48,8 @@ project, not made by or affiliated with Anthropic.
    (Chrome works too).
    - If you skipped step 2, Windows may say **"Windows protected your PC"**. Click **More info**, then
      **Run anyway**.
-4. In the LayerCake window, type a project folder, such as `C:\dev\my-project`, and press **Scan**.
+4. Choose **Open project**, enter a folder such as `C:\dev\my-project`, and press **Open**.
+   Open more folders to work on several projects at once. **New session** starts in the selected project.
 
 Close the window to stop LayerCake.
 
@@ -59,9 +63,11 @@ Get-FileHash .\LayerCake.exe
 
 - **Stays local, and yours.** It serves its page on `127.0.0.1` only. LayerCake itself makes no
   network requests and sends no telemetry. What you start from it does reach Anthropic or OpenAI,
-  through Claude Code or Codex and not through LayerCake: a session you start or resume, and the
-  optional AI summary (below). The Codex view asks your installed Codex for its settings and saved
-  chats. A project on a network share is read over the network, like any other file there.
+  through Claude Code or Codex and not through LayerCake: a session you start or resume, the
+  optional AI summary, and, if you turn it on, automatic session naming (below). The Codex view asks your installed Codex for its settings and saved
+  chats. Optional **CLI updates** in **User Settings** can run the installed tools' updaters,
+  which download and apply software updates. Each tool's automatic option starts off.
+  A project on a network share is read over the network, like any other file there.
   Other people signed in to the same computer cannot use your LayerCake: each run has a new
   address and a new key, which only your own window is given.
 - **Reads** your Claude Code configuration files. It never opens credential files
@@ -70,11 +76,14 @@ Get-FileHash .\LayerCake.exe
   snapshot first. Its own data stays in `%LOCALAPPDATA%\LayerCake`. Snapshots are kept for 30
   days in `%LOCALAPPDATA%\LayerCake\snapshots`. They can include files that hold sign-in tokens,
   such as `~\.claude.json`, so keep that folder private, as you would the originals.
-- **Spends none of your Claude usage**, except the optional AI summary of a session, which runs only
-  when you click for it (Claude Haiku, with a spending cap). It sends that session's prompts and
-  replies to Anthropic, which already has them from the session itself.
-- **New Claude Code** and **New Codex** open embedded terminals from the Sessions tab. Rename each
-  terminal to keep tasks apart, or use **Open in Windows Terminal** to launch externally.
+- **Spends none of your Claude usage unless you ask it to**, in two ways. The AI summary of a
+  session runs only when you click for it. **Automatic session names** are off until you turn them
+  on in **User Settings**; then LayerCake asks for a short name after a completed reply with a new
+  request, at most 20 times a day. Both use Claude Haiku with a spending budget, and send prompts and
+  replies from that session to Anthropic. Naming Codex sessions is a second choice, also off,
+  because it sends excerpts of Codex conversations to Anthropic.
+- **New Claude Code** and **New Codex** open embedded terminals from the Sessions tab. Each is
+  named for its first task, or by a name you give it, to keep tasks apart; or use **Open in Windows Terminal** to launch externally.
   Each open session has a tab that says whether it is waiting for you, working or idle.
   Claude Code sessions report through launch-scoped hooks, to LayerCake on `127.0.0.1`; nothing is
   added to your own Claude Code settings. Codex sessions do the same unless you

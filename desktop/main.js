@@ -239,7 +239,7 @@ async function sessionsToKeep(closing, address) {
   return { keep: answer ? answer.keep : marked };
 }
 
-async function serveUntilWindowsClose(server, inflight, appWindow, ingest, closeTerminals, closing, chooserAddress) {
+async function serveUntilWindowsClose(server, inflight, appWindow, ingest, closeTerminals, closing, chooserAddress, toolUpdates, naming) {
   let keep = [];
   for (let current = appWindow; ;) {
     await windowsGone(current);
@@ -254,6 +254,10 @@ async function serveUntilWindowsClose(server, inflight, appWindow, ingest, close
   // ended and then started again in Windows Terminal, one at a time. A session
   // that could not be moved ends with the rest below, and that is said in a
   // window, since nothing else is left to say it in.
+  // No new scheduled update may race the sessions being handed off below.
+  await toolUpdates.stop();
+  // Nor a session name be asked for as LayerCake closes (#221).
+  await naming.stop();
   const failed = (await closing.handOff(keep)).filter((r) => !r.ok);
   if (failed.length) showError('Some sessions could not be kept', failed.map((r) => r.message).join('\n\n'));
   // Stop taking requests, then let the ones already running finish, so a save
@@ -263,6 +267,7 @@ async function serveUntilWindowsClose(server, inflight, appWindow, ingest, close
   server.close();
   closeTerminals();
   await inflight.idle(DRAIN_MS);
+  await toolUpdates.stop();
   process.exit(0);
 }
 
@@ -373,7 +378,7 @@ async function main() {
   appWindow = openAppWindow(appAddress(port, key));
   // No app-mode browser, so no process that tracks the window: stay up.
   if (!appWindow.child) return;
-  await serveUntilWindowsClose(server, inflight, appWindow, ingest, closeTerminals, app.locals.closing, closeAddress(port, key));
+  await serveUntilWindowsClose(server, inflight, appWindow, ingest, closeTerminals, app.locals.closing, closeAddress(port, key), app.locals.toolUpdates, app.locals.naming);
 }
 
 if (!isSea()) {

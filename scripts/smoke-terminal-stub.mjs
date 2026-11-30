@@ -2,6 +2,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { styleText } from 'node:util';
 
 const tool = path.basename(process.argv[1]).startsWith('codex') ? 'codex' : 'claude';
 const args = process.argv.slice(2);
@@ -9,7 +10,8 @@ const fixtureId = '9abc0000-0000-4000-8000-000000000001';
 const dir = process.env.LAYERCAKE_FIXTURE_PROJECT;
 
 if (args.includes('app-server')) {
-  const saved = { id: fixtureId, cwd: dir, name: 'Saved Codex fixture', updatedAt: 1700000000, status: { type: 'notLoaded' } };
+  // The naming suite sets an empty thread name, and a file of turns in the shape thread/turns/list returns.
+  const saved = { id: fixtureId, cwd: dir, name: process.env.LAYERCAKE_FIXTURE_THREAD_NAME ?? 'Saved Codex fixture', updatedAt: 1700000000, status: { type: 'notLoaded' } };
   for await (const line of createInterface({ input: process.stdin })) {
     const { id, method, params } = JSON.parse(line);
     if (!id) continue;
@@ -27,11 +29,18 @@ if (args.includes('app-server')) {
       'thread/list': { data: [saved], nextCursor: null },
       'thread/read': { thread: saved },
     };
+    if (method === 'thread/turns/list') {
+      const turns = process.env.LAYERCAKE_FIXTURE_TURNS
+        ? JSON.parse(await fs.readFile(process.env.LAYERCAKE_FIXTURE_TURNS, 'utf8').catch(() => '[]'))
+        : [];
+      // Newest first, as asked for, and only as many as asked for.
+      results[method] = { data: [...turns].reverse().slice(0, params.limit), nextCursor: null };
+    }
     console.log(JSON.stringify({ id, result: results[method] }));
   }
 } else {
   // Each run leaves its arguments behind, so a test can see which chat a process was started for.
-  if (process.env.LAYERCAKE_FIXTURE_RUNS) await fs.writeFile(path.join(process.env.LAYERCAKE_FIXTURE_RUNS, `${process.pid}.json`), JSON.stringify({ pid: process.pid, tool, argv: args }));
+  if (process.env.LAYERCAKE_FIXTURE_RUNS) await fs.writeFile(path.join(process.env.LAYERCAKE_FIXTURE_RUNS, `${process.pid}.json`), JSON.stringify({ pid: process.pid, tool, argv: args, cwd: process.cwd() }));
   const option = (name) => args.includes(name) ? args[args.indexOf(name) + 1] : null;
   const id = option('--resume') || option('--session-id') || option('resume') || fixtureId;
   const settings = option('--settings') && JSON.parse(await fs.readFile(option('--settings'), 'utf8'));
@@ -49,6 +58,15 @@ if (args.includes('app-server')) {
   console.log(`FIXTURE READY ${tool}`);
   for await (const line of rl) {
     if (line === 'fixture-exit') break;
+    if (line === 'fixture-colors') {
+      console.log(`FIXTURE COLOR DEPTH ${process.stdout.getColorDepth()} NO_COLOR ${process.env.NO_COLOR === undefined ? 'absent' : 'present'}`);
+      for (const color of ['blue', 'cyan', 'magenta', 'yellow', 'green', 'red']) {
+        console.log(styleText(color, `${color.toUpperCase()} TEXT`));
+      }
+      console.log('\x1b[38;5;141m256-COLOR VIOLET\x1b[0m');
+      console.log('\x1b[38;2;95;175;255mTRUE-COLOR SKY BLUE\x1b[0m');
+      console.log('FIXTURE COLORS END');
+    }
     if (line === 'fixture-edit') {
       const data = tool === 'codex'
         ? { tool_name: 'apply_patch', tool_input: { command: '*** Begin Patch\n*** Update File: lib/main.js\n*** End Patch' },
