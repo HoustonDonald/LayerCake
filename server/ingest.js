@@ -18,6 +18,7 @@
  *  - no Origin header allowed: browsers always send one on a POST, Claude
  *    Code's HTTP client does not, so a web page cannot use these routes even
  *    with the secret.
+ * A body is parsed only after those checks pass (#229).
  * What arrives is held in memory only, reduced to what the UI shows: tool
  * names and one-line summaries, never tool input or output bodies. For the
  * Castle (#159) each session also keeps a bounded ring of reduced records: the
@@ -758,12 +759,17 @@ function applyCodexPost(l, body, at) {
   });
 }
 
-export function registerIngestRoutes(app) {
+/**
+ * `parseBody` is the JSON body parser. It runs only after the checks that need
+ * no body (no Origin, a known launch, its secret, a known kind), so a caller
+ * without the secret is refused before its body is read (#229).
+ */
+export function registerIngestRoutes(app, parseBody) {
   restoreLaunches().catch(() => {
     /* unreadable app data: launches load one by one as they post, below */
   });
 
-  app.post('/ingest/:id/:secret/:kind', async (req, res) => {
+  const authenticate = async (req, res, next) => {
     const kind = req.params.kind;
     try {
       if (req.get('origin')) return res.status(403).end();
@@ -776,7 +782,19 @@ export function registerIngestRoutes(app) {
       if (!l) return res.status(404).end();
       if (!secretMatches(l.secret, req.params.secret)) return res.status(403).end();
       if (kind !== 'statusline' && kind !== 'hook') return res.status(404).end();
+      res.locals.launch = l;
+      return next();
+    } catch {
+      // Errors are values, as in the handler below (#33).
+      if (!res.headersSent) res.status(kind === 'statusline' ? 200 : 204).end();
+      return undefined;
+    }
+  };
 
+  app.post('/ingest/:id/:secret/:kind', authenticate, parseBody, async (req, res) => {
+    const kind = req.params.kind;
+    const l = res.locals.launch;
+    try {
       const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
       if (l.provider === 'codex') {
         if (kind !== 'hook') return res.status(404).end();

@@ -186,10 +186,6 @@ export function createApp({ staticFiles, key, ingest = { port: null, error: 'not
     if (!req.get('service-worker')) return next();
     res.set('Clear-Site-Data', '"storage"').status(404).type('text').send('Not found.');
   });
-  // Must clear MAX_WRITE_BYTES with room for JSON escaping, or a write inside the
-  // documented 2 MB cap would be rejected by the body parser instead.
-  app.use(express.json({ limit: '8mb' }));
-
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -231,6 +227,12 @@ export function createApp({ staticFiles, key, ingest = { port: null, error: 'not
   });
   app.use('/api', originGuard());
   app.use('/api', requireToken(key));
+  // Bodies are parsed only after the guards above (#229): a caller without the
+  // page key is refused before up to 8 MB of its JSON is read and parsed. No
+  // route outside /api takes a body. The limit must clear MAX_WRITE_BYTES with
+  // room for JSON escaping, or a write inside the documented 2 MB cap would be
+  // rejected by the body parser instead.
+  app.use('/api', express.json({ limit: '8mb' }));
 
   /**
    * The page's preferences (#198): last and recent folders, mutes, the notify
@@ -961,8 +963,9 @@ export const INGEST_PORT =
 export function createIngestApp() {
   const app = express();
   app.use(hostGuard());
-  app.use(express.json({ limit: '8mb' }));
-  registerIngestRoutes(app);
+  // Handed to the route, which runs it only after the launch's secret matches
+  // (#229), so a caller without one never has its body parsed.
+  registerIngestRoutes(app, express.json({ limit: '8mb' }));
   app.use((req, res) => res.status(404).end());
   // A malformed or oversized body is still answered as every hook post is:
   // an empty 204 (#196), so a reporting failure never becomes output.

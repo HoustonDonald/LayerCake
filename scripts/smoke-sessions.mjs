@@ -1085,6 +1085,14 @@ export async function runLaunchChecks({ base, port, token, check, scanId, proj, 
   const tornBody = await torn.text();
   allEmpty = allEmpty && torn.status === 204 && tornBody.length === 0;
   check('a hook post with a malformed body is answered with an empty 204, no error page (#196)', torn.status === 204 && tornBody === '', `${torn.status} ${tornBody.slice(0, 120)}`);
+  // #229: the secret is checked before the body is parsed, so the same torn
+  // body with a wrong secret, or for an unknown launch, is refused (403, 404),
+  // not answered as a parse error (an empty 204).
+  const tornPost = (url) => fetch(`${ingestBase}${url}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"session_id": "torn' });
+  const tornWrong = await tornPost(`/ingest/${launchId}/${'0'.repeat(48)}/hook`);
+  const tornUnknown = await tornPost(`/ingest/0123456789abcdef/${secret}/hook`);
+  check('ingest checks the launch and its secret before it parses a body (#229)',
+    tornWrong.status === 403 && tornUnknown.status === 404, `${tornWrong.status} ${tornUnknown.status}`);
 
   check('every hook answer is 204 with an EMPTY body, on every path above', allEmpty);
   check('no response carries a hook\'s tool input', !bodies.join('\n').includes(SENTINELS.hookToolInput));
