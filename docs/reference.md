@@ -977,15 +977,19 @@ Where it comes from, and what that means:
 
 **Usage.** Everything above reads files and spends no Claude usage. There are two exceptions:
 [automatic session names](#automatic-session-names), off until you turn them on, and the
-**Summarize with AI** button: on a click, and only then, it runs `claude -p` on Claude Haiku 4.5
-over the session's prompts and visible replies, stripped of Claude Code's own context (no tools,
+**Summarize with AI** button: on a click, and only then, it runs `claude -p` on the `haiku` model
+alias (Claude Haiku 5.5 when last measured, 2026-11-28) over the session's prompts and visible replies, stripped of Claude Code's own context (no tools,
 MCP servers, CLAUDE.md or plugins) so the call carries little besides the session. It finds Claude
 Code as `claude.exe` on PATH (the native installer) or through the `claude.cmd` an npm install
 creates, including yarn classic's, which runs npm's shim in turn, and always starts it by its full
 path, so a `claude.cmd` in a project folder is never picked up (#191); "Start Claude here" finds it
-the same way. With neither installed, both say so and start nothing. An estimate is shown before; the actual usage Claude Code reports is recorded after. Measured: a small session cost
-$0.004 at list price (1,091 tokens in, 583 out), and summarizing all 42 sessions on this machine once
-was estimated at under a dollar. On a subscription this draws on your plan limits, not a bill. Every
+the same way. With neither installed, both say so and start nothing. An estimate is shown before; the actual usage Claude Code reports is recorded after. The estimate
+counts 2.5 characters a token plus a fixed overhead, and prices it on Haiku 5.5's list prices: input
+at the 1-hour cache-write rate ($0.20 a million tokens), because in the one summary measured Claude
+Code wrote the whole prompt to that cache, and output at $0.50; a prompt over 100,000 tokens is priced at the long
+rates, $1 and $2.50 (#230). Measured on Haiku 5.5: a session whose digest was 40,412 characters cost
+$0.0035 at list price (16,687 tokens in, 296 out). The rate comes from that one run, so a session's
+own text can count differently. On a subscription this draws on your plan limits, not a bill. Every
 run is listed in "LayerCake's own Claude usage", kept apart from the sessions it summarizes, with
 naming attempts counted beside the summaries.
 

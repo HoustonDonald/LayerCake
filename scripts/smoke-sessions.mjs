@@ -1186,6 +1186,21 @@ export async function runSummaryChecks({ base, token, check, skip, proj, smokeDi
   let usage = JSON.parse((await get(base, '/api/usage', H)).body);
   check('the failed run is in the ledger', usage.totals.runs === 1 && usage.totals.failed === 1, JSON.stringify(usage.totals));
 
+  // #230: the estimate's prices against a real Haiku 5.5 summary (2026-11-18):
+  // 16,687 tokens in, 296 out, reported as $0.0034852. Independent of the
+  // constants: a figure Claude Code reported, not one derived from them.
+  const { estimateCostUSD } = await import('../server/summaries.js');
+  const measured = estimateCostUSD(16_687, 296);
+  check('the summary estimate prices a measured Haiku 5.5 run within 1% of what Claude Code reported (#230)',
+    Math.abs(measured - 0.0034852) / 0.0034852 < 0.01, String(measured));
+  // Anthropic prices a prompt over 100,000 tokens at 5x, input and output alike.
+  const under = estimateCostUSD(100_000, 600);
+  const over = estimateCostUSD(100_001, 600);
+  check('a prompt over 100,000 tokens is estimated at the long-prompt rates (#230)',
+    over / under > 4.9 && over / under < 5.1, JSON.stringify({ under, over }));
+  const detail = JSON.parse((await get(base, `/api/session/${IDS.onDisk}`, H)).body);
+  check('the page is told the estimate is on Haiku 5.5 (#230)', detail.estimate?.price?.model === 'Claude Haiku 5.5', JSON.stringify(detail.estimate?.price));
+
   await fs.writeFile(path.join(stub, 'mode'), 'ok');
   const ok = await postRaw(base, `/api/session/${IDS.onDisk}/summarize`, {}, H);
   check('a summary run returns its text', ok.status === 200 && JSON.parse(ok.body).text === '- stub summary: the widget was fixed', ok.body.slice(0, 120));
