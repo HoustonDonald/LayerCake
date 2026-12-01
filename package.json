@@ -26,6 +26,9 @@
     "cli": "node cli/index.js",
     "smoke": "node scripts/smoke.mjs",
     "smoke:terminal": "node scripts/smoke-terminal.mjs",
+    "smoke:projects": "node scripts/smoke-projects.mjs",
+    "smoke:updates": "node scripts/smoke-tool-updates.mjs",
+    "smoke:naming": "node scripts/smoke-naming.mjs",
     "castle-sim": "node scripts/castle-sim.mjs",
     "build": "vite build",
     "build:exe": "node desktop/build.mjs",
@@ -48,7 +51,7 @@
     "esbuild": "^0.28.2",
     "postject": "^1.0.0-alpha.6",
     "resedit": "^3.1.0",
-    "vite": "^7.3.6"
+    "vite": "^7.3.8"
   },
   "optionalDependencies": {
     "node-pty": "1.1.0"

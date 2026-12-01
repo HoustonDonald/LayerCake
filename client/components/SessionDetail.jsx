@@ -343,13 +343,14 @@ function TurnView({ sessionId, n, lastAt }) {
  * Resume in Claude (#204). Whether it is allowed comes from the server
  * (`detail.resume`), which /api/launch checks again on the click.
  */
-function Resume({ detail, onResume, resuming }) {
+function Resume({ detail, onResume, onAttach, resuming }) {
   const verdict = detail.resume || { ok: false, message: 'Scan the project first.' };
+  const attach = detail.attach?.ok === true && Boolean(onAttach);
   return (
     <div className="s-resume">
-      <button className="btn btn-small" onClick={onResume} disabled={!verdict.ok || Boolean(resuming?.busy)}
-        title={verdict.ok ? 'Continue this session in Windows Terminal, reporting to LayerCake like Start Claude here' : verdict.message}>
-        Resume in Claude
+      <button className="btn btn-small" onClick={attach ? onAttach : onResume} disabled={(!attach && !verdict.ok) || Boolean(resuming?.busy)}
+        title={attach ? 'Reconnect to the existing Claude background session without starting another copy' : verdict.ok ? 'Continue this session in Windows Terminal, reporting to LayerCake like Start Claude here' : verdict.message}>
+        {attach ? 'Attach in Windows Terminal' : 'Resume in Claude'}
       </button>
       {resuming?.note && <span className="muted">{resuming.note}</span>}
       {resuming?.error && <span className="err-item">{resuming.error}</span>}
@@ -358,7 +359,7 @@ function Resume({ detail, onResume, resuming }) {
   );
 }
 
-export default function SessionDetail({ detail, onSummarize, summarizing, summaryError, onResume, resuming }) {
+export default function SessionDetail({ detail, nameControls, onSummarize, summarizing, summaryError, onResume, onAttach, resuming, onOpenProject }) {
   const [turnN, setTurnN] = useState(null);
   const health = detail.health;
   const state = health?.states?.find((s) => s.state === health.state);
@@ -376,14 +377,12 @@ export default function SessionDetail({ detail, onSummarize, summarizing, summar
   return (
     <div className={`session-pane glow-${health?.state || 'offline'}`}>
       <div className="s-head">
-        <div className="s-title">
-          {card.title}
-          <span className="s-title-src">{card.titleSource === 'ai' ? 'title by Claude Code' : card.titleSource === 'custom' ? 'your title' : 'first prompt'}</span>
-        </div>
+        <div className="s-title" title={card.title}>{card.title}</div>
         <div className="s-health" title={[state?.rule, ...(health?.reasons || [])].filter(Boolean).join('\n')}>
           <span className={`health-dot h-${health?.state}`} /> {state?.label || health?.state}
         </div>
       </div>
+      {nameControls}
       <div className="s-meta">
         <span>{detail.cwd}</span>
         {detail.gitBranch && <span>branch {detail.gitBranch}</span>}
@@ -403,7 +402,9 @@ export default function SessionDetail({ detail, onSummarize, summarizing, summar
           </span>
         )}
       </div>
-      {onResume && <Resume detail={detail} onResume={onResume} resuming={resuming} />}
+      {onResume && <Resume detail={detail} onResume={onResume} onAttach={onAttach} resuming={resuming} />}
+      {onResume && onOpenProject && detail.cwd && ['ENOTHERE', 'ESCANGONE'].includes(detail.resume?.code) &&
+        <button className="btn btn-small" disabled={Boolean(resuming?.busy)} onClick={onOpenProject}>Open project and resume here</button>}
 
       {detail.awaySummaries.length > 0 && (
         <div className="recaps">

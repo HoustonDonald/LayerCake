@@ -4,16 +4,17 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { terminalAction, watchTerminal } from '../api.js';
 import { terminalIdentity, terminalTitle } from '../sessionFormat.js';
+import SessionName from './SessionName.jsx';
 
-export default function TerminalPane({ terminal, onUpdate, historyLabel, onOpenHistory }) {
+export default function TerminalPane({ terminal, onUpdate, historyLabel, onOpenHistory, focusRequest }) {
   const container = useRef(null);
+  const terminalInstance = useRef(null);
   const update = useRef(onUpdate);
   update.current = onUpdate;
   const [generation, setGeneration] = useState(0);
   const [connection, setConnection] = useState('Connecting…');
   const [error, setError] = useState(null);
   const [editing, setEditing] = useState(false);
-  const [title, setTitle] = useState('');
   const [closing, setClosing] = useState(false);
   const { id } = terminal;
 
@@ -28,6 +29,7 @@ export default function TerminalPane({ terminal, onUpdate, historyLabel, onOpenH
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(container.current);
+    terminalInstance.current = term;
     setConnection('Connecting…');
     setError(null);
     const send = (action, body) => {
@@ -93,17 +95,19 @@ export default function TerminalPane({ terminal, onUpdate, historyLabel, onOpenH
       observer.disconnect();
       unwatch();
       input.dispose();
+      terminalInstance.current = null;
       term.dispose();
     };
   }, [id, generation]);
 
-  async function rename(event) {
-    event.preventDefault();
-    try {
-      onUpdate(await terminalAction(id, 'rename', { title }));
-      setEditing(false);
-    } catch (err) { setError(err.message); }
-  }
+  // Mounting opens a session; a new request also covers selecting its current tab.
+  // Hidden history panes and project dialogs must keep their own keyboard focus.
+  useEffect(() => {
+    const screen = container.current;
+    if (!screen?.getClientRects().length || screen.closest('[hidden]') || editing ||
+        document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+    terminalInstance.current?.focus();
+  }, [id, generation, focusRequest]);
 
   // The hand-off (#205): the embedded process ends and the same chat is
   // resumed in Windows Terminal. Said in the prompt, because a step in
@@ -126,7 +130,7 @@ export default function TerminalPane({ terminal, onUpdate, historyLabel, onOpenH
     <section className="terminal-pane" aria-label="Session terminal">
       <header className="terminal-head">
         <div>
-          <h2>{terminalTitle(terminal)}</h2>
+          <h2 title={terminalTitle(terminal)}>{terminalTitle(terminal)}</h2>
           <div>{terminalIdentity(terminal)}
             {' · '}{terminal.running ? 'Terminal open' : `Exited${terminal.exitCode == null ? '' : ` (${terminal.exitCode})`}`}
           </div>
@@ -134,16 +138,13 @@ export default function TerminalPane({ terminal, onUpdate, historyLabel, onOpenH
         </div>
         <div className="terminal-actions">
           {onOpenHistory && <button className="btn btn-small" onClick={onOpenHistory}>{historyLabel}</button>}
-          <button className="btn btn-small" onClick={() => { setTitle(terminal.title || ''); setEditing(true); }}>Rename</button>
+          {/* In the header's own button row: another row would cost the terminal a line. */}
+          <SessionName tool={terminal.tool} sessionId={terminal.sessionId} name={terminal.name} onEditing={setEditing}
+            rename={async (title) => onUpdate(await terminalAction(id, 'rename', { title }))} />
           {terminal.running && <button className="btn btn-small" disabled={closing} onClick={moveOut}>Move to Windows Terminal</button>}
           {terminal.running && <button className="btn btn-small" disabled={closing} onClick={close}>Close terminal</button>}
         </div>
       </header>
-      {editing && <form className="terminal-actions" onSubmit={rename}>
-        <input aria-label="Task name" placeholder="Task name" autoFocus maxLength={80} value={title} onChange={(e) => setTitle(e.target.value)} required />
-        <button className="btn btn-small" type="submit">Save name</button>
-        <button className="btn btn-small" type="button" onClick={() => setEditing(false)}>Cancel</button>
-      </form>}
       {connection && <div className="terminal-actions muted">
         {connection}
         {connection !== 'Connecting…' && <button className="btn btn-small" onClick={() => setGeneration((n) => n + 1)}>Reconnect</button>}

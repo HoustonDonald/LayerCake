@@ -56,6 +56,7 @@ npm run cli -- session # the current Claude Code session here (no Claude usage)
 npm run dev:server # API only, on the fixed port 5178 (Vite's proxy needs it)
 npm run dev:client # Vite HMR on 5179, proxying /api/ to 5178; needs dev:server and a built client
 npm run smoke      # end to end over the real HTTP API
+npm run smoke:naming # session names with real embedded terminals and a stand-in claude (Windows)
 npm run castle-sim -- stress   # the Castle under a synthetic workload, in a window of its own
 npm run castle-sim -- replay   # your recent sessions here, replayed at 10x (options: top of scripts/castle-sim.mjs)
 npm run build:exe  # dist\LayerCake.exe, the single executable (Windows only)
@@ -98,8 +99,10 @@ every caller; `.claude.json` stays put (measured). Smoke sets `CLAUDE_CONFIG_DIR
 config home, so its user level is never the real one; the #64 checks run a server of their own
 without it (`smoke-confighome.mjs`). More exist for smoke only:
 `LAYERCAKE_LAUNCH_DRY_RUN=1` (launch builds its argv and settings but starts nothing),
-`LAYERCAKE_CLAUDE_CMD` (a JSON array replacing `claude` for AI summaries, pointed at
-`scripts/smoke-claude-stub.mjs`, so no usage is ever spent testing),
+`LAYERCAKE_CLAUDE_CMD` (a JSON array replacing `claude` for AI summaries and session names, pointed
+at a stand-in, so no usage is ever spent testing), `LAYERCAKE_NAMING_INTERVAL_MS` and
+`LAYERCAKE_NAMING_SETTLE_MS` (automatic naming's spacing per chat and its wait after a turn's end,
+shortened by `smoke:naming`),
 `LAYERCAKE_REPORT_WINDOW_MS` (how long a launched session counts as running after its last report;
 45 s in use, a few seconds in smoke so "stopped reporting" can be tested),
 `LAYERCAKE_CASTLE_TIME_SCALE` (the Castle's windows, 1/20 in smoke so a 60 s window lapses in 3 s;
@@ -147,18 +150,26 @@ server/jsonl.js     follows an append-only JSON Lines file by byte offset (trans
 server/sessions.js  session discovery (the allowlist for session routes), running sessions, retention
 server/history.js   history.jsonl prompts; pastedContents never leaves it
 server/health.js    session health state + reasons, rules shipped in the payload
-server/summaries.js free summary cards; the opt-in AI summary via stripped-down claude -p
+server/summaries.js free summary cards; every stripped-down claude -p run (AI summary, session name)
+server/names.js     a chat's saved name and the one policy for which name shows (#221, #223)
+server/naming.js    automatic names: the trigger, the limits, whether an answer still applies
+server/name-routes.js /api/session-name/:tool/:id (rename, or hand back to automatic)
 server/appdata.js   LayerCake's own data (cards, AI summaries, usage ledger), via atomicWrite
 server/session-routes.js /api/sessions, /api/session/:id[/turn/:n|/stream|/summarize], /api/history, /api/usage
 server/launch.js    "Start Claude here" / "Resume in Claude": wt.exe + claude --session-id|--resume --settings <file>; fixed argv; console window without wt
 server/terminal.js  Windows ConPTY sessions, authenticated input and output, and terminal lifetime
 server/codex.js     read-only App Server stdio queries and fixed Codex CLI launch plans. On Windows, a bounded Get-AppxPackage query finds the registered ChatGPT Store package when Codex is absent from PATH.
+server/tool-updates.js optional installed CLI update commands, scheduling and result verification (#225)
+server/tool-use.js  provider-use coordination between updates and CLI operations (#225)
 server/powershell.js Windows PowerShell 5.1's path and the quoting for starting it; no imports, nothing at load
 server/ingest.js    /ingest/<launch>/<secret>/{statusline,hook} from launched sessions; state per session
 server/castle.js    the Castle (#159, #160): picks sessions, merges hook and transcript events, the fold, the state
 server/castlemap.js the Castle's rooms (castle.json v2, read only, else the built-in typed map), room types, the glob matcher, command rules, git/gh recognition
 server/gitstate.js  the Sept's branch and unpushed count from .git, read as files (#186); never runs git
 server/castle-routes.js /api/castle/stream, /room, /reload: a scan id in, never a path
+client/App.jsx     app-wide project navigation, preferences and terminal registry
+client/ProjectWorkspace.jsx per-working-folder scan, navigation, editor and watch lifecycle
+client/projects.js exact folder identity, display labels and legacy preference migration
 client/             React 18 + Vite, two-pane explorer plus editor, snapshots and watch bar
 cli/                layercake CLI, imports server modules directly
 scripts/launch.js   build, serve, then open an app-mode browser window
@@ -255,6 +266,21 @@ scan store holds the full entry, not just the path, so a write takes its **categ
 rather than from the request body. That is what stops a caller relabelling a hook as a note to dodge
 the executable acknowledgement. Adding an endpoint that reads or writes an arbitrary path turns this
 into a general-purpose file tool on localhost. Do not.
+
+**Workspace identity is the exact working folder, independent of scan IDs.** Project tabs own
+navigation and configuration state; App owns the process registry. A terminal stays associated with
+its launch folder through project switches and scan eviction. Only the active workspace opens a
+configuration watch or Castle stream. Cached inactive scans are explicitly stale after a monitoring
+gap. `/api/scan/:id` validates a cached scan before re-entry or launch; an expired scan is reacquired
+for its owning project. A write is never replayed after scan recovery. Project switches retain the
+editor's existing discard/cancel guard. Preferences whitelist navigation fields and contain no drafts.
+
+Ripple: this changes folder identity, foreground ordering, and persisted navigation. Consumers are
+the source UI, the executable's embedded UI, session launch/resume, and shared inherited config.
+Verification commands: `npm run smoke`, `npm run smoke:projects`, `npm run smoke:terminal`,
+`node scripts/smoke-projects-ui.mjs` (fixture and temporary jsdom setup in that script), and
+`npm run build:exe`. The DOM harness checks project routing with a terminal-view substitute; the
+terminal suite checks real fixture PTYs. Visual browser verification requires computer-use access.
 
 Three routes extend it without breaking it (#15, #92):
 - **`/api/create` takes an option id**, from the `creatable` list the scan built with `createOptions`,
@@ -428,6 +454,13 @@ program gets no console), not `conhost.exe` (lost a program path with a space), 
 `Process.Start` (refused under Constrained Language Mode). Claude's own edits in a launched session
 bypass LayerCake's snapshot-first rule, since they are Claude Code's writes, not LayerCake's.
 
+**A live Claude background session attaches instead of resuming** (#226). `attachableSession`
+requires discovery in the scanned project's transcript folder and a live PID record with
+`kind: bg`. The history button and authenticated attach route use that verdict; ordinary resume
+still refuses all live sessions. `attachClaude` runs the resolved CLI with `attach <sessionId>`
+through the existing external-terminal launcher, without new session IDs, reporting hooks or prompts.
+Closing the attachment leaves the independently hosted background session running.
+
 **An embedded session is moved by ending it and resuming it, never carried** (#205, #207). A
 running console program cannot change consoles, so "Move to Windows Terminal" and "keep on close"
 both end the embedded process and start the tool's own resume of the same chat through
@@ -440,8 +473,8 @@ LayerCake's own child, so that is evidence, and without it the guard refuses a s
 moments ago. A session kept as LayerCake closes is started without reporting settings (owner
 decision 2026-11-10), because its hooks would fail on every event until LayerCake runs again. The
 closing exe asks which sessions to keep in a window of its own (`sessionsToKeep` in desktop/main.js,
-`/api/close`), before `server.close()`: the server must still answer then. `askOnClose` is the one
-preference the server reads; unanswered, or turned off, the tabs' Keep marks decide. A tab's state
+`/api/close`), before `server.close()`: the server must still answer then. `askOnClose` controls this
+choice; unanswered, or turned off, the tabs' Keep marks decide. A tab's state
 (`terminalStates` in session-routes.js) ships with its rules (`TERMINAL_STATES`) like health.js;
 Codex reports no prompt, so its "waiting" is an inference and must stay marked `inferred`. Smoke
 (`smoke-terminal.mjs`, and `--exe` for the close) asserts the outcome: which chat a process was
@@ -450,7 +483,10 @@ started for, and that the unticked one is gone.
 **The processes LayerCake starts are few and fixed.** `launch.js` (wt.exe, or where it is missing
 Windows PowerShell 5.1 from its absolute System32 path running one encoded `Start-Process`, hidden,
 a 60 s timeout, #157), `summaries.js`
-(`claude -p`), `desktop/window.js` (the app window: Edge or Chrome with `APP_FLAGS`, falling back to
+(`claude -p`), `tool-updates.js` (the resolved CLI's fixed `--version`, `--help` and `update`
+arguments for opt-in updates, neutral temporary working directory, bounded output and timeout;
+the CLI handles downloads and installation; absolute System32 `taskkill.exe /PID <spawned pid> /T /F`
+terminates its process tree on timeout or excessive output), `desktop/window.js` (the app window: Edge or Chrome with `APP_FLAGS`, falling back to
 `cmd /c start`, `open` or `xdg-open` with the URL alone), and `sessions.js`, which asks PowerShell
 for process start times so a reused PID cannot pass for a running session (#1). The last runs one
 `Get-Process` query from its absolute System32 path, pids validated as integers, a 5 s timeout, and
@@ -474,22 +510,45 @@ what Claude Code records rather than by calling it, and treat anything missing o
 value that shows less, never as a failure. What Windows ships (Edge, Windows PowerShell 5.1,
 `reg.exe`) is in bounds, and every spawn above has a fallback where it can be missing.
 
-**Only `summaries.js` may spend Claude usage, and only on an explicit request.** Everything else
-reads files. `claude` means `claude.exe` from PATH, or, for an npm install that provides only the
+**Only `summaries.js` may spend Claude usage, and only two things ask it to:** the AI summary, on
+a click, and automatic session naming (#221), which the user turns on once and which then runs
+within the limits below. Everything else reads files. `claude` means `claude.exe` from PATH, or, for an npm install that provides only the
 `claude.cmd` shim, node plus the script the shim names, started with no shell in between so the argv
 is not re-parsed by cmd.exe (`resolveClaudeCommand`, #6; launch.js uses it too). Always by
 absolute path, from absolute PATH entries only, and with neither form found nothing starts: a bare
 `claude` let the console fallback's Start-Process run a `claude.cmd` planted in the project (#191). The AI summary runs
 `claude -p` with a fixed argv (Haiku, `--safe-mode`, `--tools ""`,
-own system prompt, no session persistence, a budget cap), the digest on stdin, one run at a time
-(the lock is taken before the first await), from a POST the UI sends only on a click. Every run that
+own system prompt, no session persistence, a budget that Claude Code checks only after a reply, so
+it is not a ceiling on the first), the digest on stdin, one summary at a
+time (the lock is taken before the first await), from a POST the UI sends only on a click. Summaries
+and naming share one model slot (`withModelSlot`), so a clicked summary waits for at most the one
+naming call already running. Every run that
 finishes, succeeded or failed, is written to the usage ledger. The entry is written as "running"
 before `claude` starts and replaced by the result, so a run the exe's shutdown cuts off (its drain
 waits 30 s, a run may take up to 180 s) is left as "running", and `/api/usage` reports it as
 interrupted, usage unknown (#3).
 A `claude` that exits without reading stdin must not take the server down: `child.stdin` has an
 error listener for exactly that, and smoke proves it with a stand-in claude (`LAYERCAKE_CLAUDE_CMD`).
-Nothing automatic may call it; adding anything that does breaks the promise the README and the reference make.
+Naming is the only automatic caller; adding another breaks the promise the README, the reference
+and the settings panel make.
+
+**Automatic naming is bounded by `naming.js`, and each bound is a promise** the settings panel and
+docs/reference.md state ("Automatic session names"): off by default, with a second choice before a
+Codex conversation goes to Anthropic; triggered only by a main agent's Stop hook from a session
+LayerCake started, never a timer or a listing; 20 attempts a day, counted from the ledger and
+reserved there before sending (an unreadable ledger stops naming); one attempt per newest task
+prompt, 10 minutes apart per chat; and an answer applied only if naming stayed on, the user chose
+no name, and no newer task arrived, waiting out a streaming reply. The reply is untrusted:
+`readGeneratedName` takes one short plain title or KEEP. Run `npm run smoke:naming` after touching `naming.js`, `names.js`, the naming parts of `summaries.js`, `ingest.js`'s
+turn end or a terminal's session binding.
+
+**A name belongs to a chat, and every surface resolves it in `names.js`.** Never copy one onto
+another chat because a terminal is reused (`bindTerminalSession` once did, on `/clear`). Never
+replace a pinned name, or a provider title that is or may be the user's, without their explicit
+"Use automatic name". Save before showing. The record keeps `title` because an older LayerCake
+reads only that and treats a record without `mode` as pinned. `/api/session-name` takes only ids
+LayerCake already knows (discovery, a card, history, a terminal, a listed Codex chat, a saved name)
+and writes only that chat's record.
 
 **The CSRF guard belongs on `/api` only, never on the HTML routes.** A top-level navigation carries
 `Sec-Fetch-Site: cross-site` whenever the user arrives from a bookmark, a link, or the new tab page.

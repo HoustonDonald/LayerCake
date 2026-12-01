@@ -241,7 +241,7 @@ export default function FileEditor({ file, scanId, onSaved, onCancel, onDirtyCha
                   every line break as LF, so the diff below compares lines without their endings.
                 </div>
               )}
-              <DiffView before={loaded} after={draft} />
+              <DiffView before={loaded} after={draft} beforeLabel="opened version" afterLabel="your edit" />
             </>
           )}
         </div>

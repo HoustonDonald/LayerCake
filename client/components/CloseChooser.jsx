@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { answerClosing, getClosing } from '../api.js';
 import { terminalIdentity, terminalTitle } from '../sessionFormat.js';
 import { tabColor } from './SessionTabs.jsx';
+import { projectKey, projectName } from '../projects.js';
 
 /**
  * Asked in a small window of its own after LayerCake's last window closes with
@@ -75,8 +76,10 @@ export default function CloseChooser() {
       </p>
       {error && <div className="err-item" role="alert">{error}</div>}
       {!sessions && !error && <div className="empty-state">Reading the open sessions…</div>}
+      {[...new Set((sessions || []).map((s) => projectKey(s.cwd)))].map((project) => <section key={project}>
+      <h2>{projectName(sessions.find((s) => projectKey(s.cwd) === project).cwd)}</h2>
       <ul className="close-list">
-        {sessions?.map((s) => {
+        {sessions?.filter((s) => projectKey(s.cwd) === project).map((s) => {
           const state = s.activity?.state || 'unknown';
           return (
             <li key={s.id} style={{ '--tab': tabColor(s) }}>
@@ -92,6 +95,7 @@ export default function CloseChooser() {
           );
         })}
       </ul>
+      </section>)}
       <label className="close-dontask">
         <input type="checkbox" id="close-dontask" checked={dontAsk} onChange={(e) => setDontAsk(e.target.checked)} />
         <span>Don&apos;t ask again. From then on, closing keeps the sessions marked <strong>Keep</strong> on their tabs and ends the rest. Turn this question back on from the History tab.</span>

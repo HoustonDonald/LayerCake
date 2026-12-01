@@ -1,8 +1,11 @@
-import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { followSession, getHistory, getPrefs, getSession, getUsage, listCodexSessions, listSessions, savePrefs, startTerminal, summarizeSession } from '../api.js';
+import { attachClaudeSession, followSession, getHistory, getPrefs, getSession, getUsage, listCodexSessions, listSessions, savePrefs, startTerminal, summarizeSession } from '../api.js';
 import { clock, daysUntil, inProject, pathKey, terminalIdentity, terminalTitle, tokens, toolLabel, usd, when } from '../sessionFormat.js';
 import SessionDetail from './SessionDetail.jsx';
+import SessionName from './SessionName.jsx';
+import ProviderIcon from './ProviderIcon.jsx';
+import { sessionHistory } from '../sessionHistory.js';
 const TerminalPane = lazy(() => import('./TerminalPane.jsx'));
 
 const LIST_REFRESH_MS = 15000;
@@ -12,16 +15,21 @@ const DETAIL_THROTTLE_MS = 2000;
 function Row({ s, selected, onSelect, kind }) {
   const expiresIn = kind === 'session' ? daysUntil(s.expiresAt) : null;
   return (
-    <button className={`s-row${selected ? ' selected' : ''}${s.live ? ' is-live' : ''}`} onClick={() => onSelect(kind, s.sessionId)}>
+    <button className={`s-row history-row provider-${s.tool}${selected ? ' selected' : ''}${s.live ? ' is-live' : ''}`}
+      aria-current={selected ? 'true' : undefined} data-provider={s.tool} data-session-id={s.sessionId} onClick={() => onSelect(kind, s.sessionId)}>
       <div className="s-row-title">
+        <ProviderIcon tool={s.tool} />
         {s.live && <span className="health-dot h-working" title={`running${s.status ? `, ${s.status}` : ''}`} />}
-        {s.title}
+        <span className="history-row-title" title={s.title || s.preview || terminalTitle(s)}>{s.title || s.preview || terminalTitle(s)}</span>
         {s.launched && <span className="launched-badge" title="Started from LayerCake: reports exact context, cost, limits and when it waits for you">wrapped</span>}
       </div>
       <div className="s-row-meta">
-        <span>{when(s.lastAt)}</span>
-        <span>Claude Code</span>
-        <span>{s.prompts} prompt{s.prompts === 1 ? '' : 's'}</span>
+        <span className="provider-label">{toolLabel(s.tool)}</span>
+        {s.lastAt
+          ? <time dateTime={s.lastAt} title={`Last active ${clock(s.lastAt)}`}>{when(s.lastAt)}</time>
+          : <span>Activity time unknown</span>}
+        {s.tool === 'claude' && <span>{s.prompts} prompt{s.prompts === 1 ? '' : 's'}</span>}
+        {s.tool === 'codex' && <span>{s.branch || s.sessionId.slice(0, 8)}</span>}
         {kind === 'session' && s.tools > 0 && <span>{s.tools} tools</span>}
         {kind === 'session' && s.errors > 0 && <span className="err">{s.errors} errors</span>}
         {s.quiet === 'restart' && <span className="muted" title="Launched from LayerCake, and no report from it since LayerCake restarted">no report since restart</span>}
@@ -36,30 +44,15 @@ function Row({ s, selected, onSelect, kind }) {
   );
 }
 
-function Group({ title, items, kind, selected, onSelect, note }) {
-  if (!items.length) return null;
-  return (
-    <div className="s-group">
-      <div className="group-label">
-        {title} <span className="s-count">{items.length}</span>
-      </div>
-      {note && <div className="s-group-note">{note}</div>}
-      {items.map((s) => (
-        <Row key={s.sessionId} s={s} kind={kind} selected={selected?.id === s.sessionId} onSelect={onSelect} />
-      ))}
-    </div>
-  );
-}
-
 function TerminalGroup({ title, items, selectedId, onSelect }) {
   if (!items.length) return null;
   return <section className="s-group" aria-label={title}>
     <div className="group-label">{title} <span className="s-count">{items.length}</span></div>
     {items.map((terminal) => (
-      <button className={`s-row terminal-row${selectedId === terminal.id ? ' selected' : ''}`} key={terminal.id}
-        aria-current={selectedId === terminal.id ? 'true' : undefined} title={terminal.cwd}
+      <button className={`s-row terminal-row provider-${terminal.tool}${selectedId === terminal.id ? ' selected' : ''}`} key={terminal.id}
+        aria-current={selectedId === terminal.id ? 'true' : undefined} title={`${terminalTitle(terminal)}\n${terminal.cwd}`}
         onClick={() => onSelect('terminal', terminal.id)}>
-        <div className="s-row-title">{terminalTitle(terminal)}</div>
+        <div className="s-row-title"><ProviderIcon tool={terminal.tool} /> {terminalTitle(terminal)}</div>
         <div className="s-row-meta"><span>{terminalIdentity(terminal)}</span><span>{terminal.running ? 'Open' : 'Exited'}</span></div>
         <div className="s-row-path">{terminal.cwd}</div>
       </button>
@@ -67,13 +60,14 @@ function TerminalGroup({ title, items, selectedId, onSelect }) {
   </section>;
 }
 
-function KeptCard({ card }) {
+function KeptCard({ card, nameControls }) {
   return (
     <div className="session-pane glow-offline">
       <div className="s-head">
         <div className="s-title">{card.title}</div>
         <div className="s-health">transcript deleted</div>
       </div>
+      {nameControls}
       <div className="s-meta">
         <span>{card.cwd}</span>
         <span>started {clock(card.startedAt)}</span>
@@ -113,7 +107,7 @@ function KeptCard({ card }) {
   );
 }
 
-function PromptOnly({ id, row }) {
+function PromptOnly({ id, row, nameControls }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   useEffect(() => {
@@ -131,6 +125,7 @@ function PromptOnly({ id, row }) {
         <div className="s-title">{row?.title}</div>
         <div className="s-health">prompts only</div>
       </div>
+      {nameControls}
       <div className="s-meta">
         <span>{row?.cwd}</span>
       </div>
@@ -168,9 +163,10 @@ function dockLeft() {
  * takes the whole view and the history below stays mounted but hidden, so its
  * scope, filter and selection are there when the History tab comes back (#207).
  */
-export default function SessionsView({ projectDir, scanId, terminal, onOpenTerminal, onShowHistory, terminals, onTerminalUpdate }) {
-  const [scopeOverride, setScope] = useState(null);
-  const [filter, setFilter] = useState('all');
+export default function SessionsView({ projectDir, scanId, terminal, terminalFocusRequest, onOpenTerminal, onShowHistory, terminals, onTerminalUpdate,
+  active = true, navigation = {}, onNavigate, onEnsureScan, onResumeProject, onLaunchState }) {
+  const [scopeOverride, setScope] = useState(navigation.scope || null);
+  const [filter, setFilter] = useState(navigation.filter || 'all');
   const [opening, setOpening] = useState(false);
   const [launchError, setLaunchError] = useState(null);
   const [launchNote, setLaunchNote] = useState(null);
@@ -191,7 +187,7 @@ export default function SessionsView({ projectDir, scanId, terminal, onOpenTermi
   const [codexLoading, setCodexLoading] = useState(false);
   const [list, setList] = useState(null);
   const [listError, setListError] = useState(null);
-  const [selected, setSelected] = useState(null);
+  const [selected, setSelected] = useState(navigation.selected || null);
   const [detail, setDetail] = useState(null);
   const [detailError, setDetailError] = useState(null);
   const [streamError, setStreamError] = useState(null);
@@ -200,29 +196,37 @@ export default function SessionsView({ projectDir, scanId, terminal, onOpenTermi
   const [summaryError, setSummaryError] = useState(null);
   const lastFetch = useRef(0);
   const pending = useRef(null);
+  const visible = useRef(active);
+  visible.current = active;
+  useEffect(() => () => { visible.current = false; }, []);
+  useEffect(() => { onNavigate?.({ scope: scopeOverride, filter, selected }); }, [scopeOverride, filter, selected, onNavigate]);
 
   // An exited terminal chosen in the list below: its scrollback, in the detail pane.
   const exitedTerminal = selected?.kind === 'terminal' ? terminals?.find((t) => t.id === selected.id) : null;
   const scope = scopeOverride ?? (projectDir ? 'project' : 'all');
   const dir = scope === 'project' ? projectDir : null;
   const exitedTerminals = (terminals || []).filter((t) => !t.running && (!dir || inProject(t.cwd, dir)) && (filter === 'all' || t.tool === filter));
+  const history = useMemo(() => sessionHistory(list, codex, filter), [list, codex, filter]);
 
   const codexSequence = useRef(0);
   const codexScan = dir ? scanId : null;
   const loadCodex = useCallback(async (cursor) => {
+    if (!active) return;
     const seq = ++codexSequence.current;
     setCodexLoading(true);
     setCodexError(null);
     try {
       const result = await listCodexSessions(codexScan, cursor);
       if (seq !== codexSequence.current) return;
-      setCodex((old) => cursor && old ? { ...result, sessions: [...old.sessions, ...result.sessions] } : result);
+      setCodex((old) => cursor && old ? { ...result,
+        sessions: [...new Map([...old.sessions, ...result.sessions].map((s) => [s.sessionId, s])).values()],
+      } : result);
     } catch (err) {
       if (seq === codexSequence.current) setCodexError(err.message);
     } finally {
       if (seq === codexSequence.current) setCodexLoading(false);
     }
-  }, [codexScan]);
+  }, [codexScan, active]);
   useEffect(() => {
     setCodex(null);
     if (filter !== 'claude') loadCodex();
@@ -233,6 +237,7 @@ export default function SessionsView({ projectDir, scanId, terminal, onOpenTermi
   // otherwise replace the list the user just switched to.
   const listSeq = useRef(0);
   const loadList = useCallback(() => {
+    if (!active) return;
     const seq = ++listSeq.current;
     listSessions(dir)
       .then((l) => {
@@ -246,40 +251,59 @@ export default function SessionsView({ projectDir, scanId, terminal, onOpenTermi
     getUsage()
       .then(setUsage)
       .catch(() => {});
-  }, [dir]);
+  }, [dir, active]);
 
   useEffect(() => {
+    if (!active) return undefined;
     loadList();
     const t = setInterval(loadList, LIST_REFRESH_MS);
     return () => clearInterval(t);
-  }, [loadList]);
+  }, [loadList, active]);
 
   useEffect(() => {
-    if (selected || !list || filter === 'codex') return;
-    const first = list.sessions.find((s) => s.live) || list.sessions[0];
-    if (first) setSelected({ kind: 'session', id: first.sessionId });
-  }, [list, selected, filter]);
+    if (selected || !active) return;
+    if (filter !== 'codex' && !list && !listError) return;
+    if (filter !== 'claude' && !codex && !codexError) return;
+    const first = history[0];
+    if (first) setSelected({ kind: first.kind, id: first.sessionId });
+  }, [history, selected, filter, list, listError, codex, codexError, active]);
 
-  const onLaunch = useCallback(async (tool, resume = null) => {
+  const onLaunch = useCallback(async (tool, resume = null, cwd = projectDir) => {
     setOpening(true);
     setLaunchError(null);
     setLaunchNote(null);
+    onLaunchState?.(true);
     try {
-      const result = await startTerminal({ scanId, tool, resume, report, external });
+      const result = resume && onResumeProject
+        ? await onResumeProject(cwd, tool, resume, { report, external })
+        : await startTerminal({ scanId: onEnsureScan ? await onEnsureScan() : scanId, tool, resume, report, external });
       if (result.id) {
         // A new embedded terminal comes to the front as its own tab.
         onTerminalUpdate(result);
-        onOpenTerminal(result.id);
+        if (visible.current && !resume) onOpenTerminal(result.id);
       } else {
         setLaunchNote(`${toolLabel(tool)} opened in ${result.terminal === 'console' ? 'a console window' : 'Windows Terminal'}.`);
-        dockLeft();
+        if (visible.current) dockLeft();
       }
     } catch (e) {
       setLaunchError(e.message);
     } finally {
       setOpening(false);
+      onLaunchState?.(false);
     }
-  }, [scanId, report, external, onTerminalUpdate, onOpenTerminal]);
+  }, [scanId, report, external, onTerminalUpdate, onOpenTerminal, onEnsureScan, onResumeProject, projectDir, onLaunchState]);
+
+  const onAttach = useCallback(async (id) => {
+    setOpening(true);
+    setLaunchError(null);
+    setLaunchNote(null);
+    onLaunchState?.(true);
+    try {
+      const result = await attachClaudeSession(id, onEnsureScan ? await onEnsureScan() : scanId);
+      setLaunchNote(`Claude background session opened in ${result.terminal === 'console' ? 'a console window' : 'Windows Terminal'}. Closing that terminal leaves the background session running.`);
+    } catch (err) { setLaunchError(err.message); }
+    finally { setOpening(false); onLaunchState?.(false); }
+  }, [onEnsureScan, scanId, onLaunchState]);
 
   // Responses arrive in any order. One for a session that is no longer
   // selected (a slow session clicked before a fast one, a summary that
@@ -308,7 +332,7 @@ export default function SessionsView({ projectDir, scanId, terminal, onOpenTermi
     setDetail(null);
     setSummaryError(null);
     setStreamError(null);
-    if (!selected || selected.kind !== 'session') return undefined;
+    if (!active || !selected || selected.kind !== 'session') return undefined;
     loadDetail(selected.id);
     // Follow it: the stream says when something moved, the detail says what.
     const stop = followSession(selected.id, {
@@ -324,7 +348,7 @@ export default function SessionsView({ projectDir, scanId, terminal, onOpenTermi
       stop();
       clearTimeout(pending.current);
     };
-  }, [selected, loadDetail]);
+  }, [selected, loadDetail, active]);
 
   const onSummarize = useCallback(async () => {
     if (!detail) return;
@@ -341,6 +365,19 @@ export default function SessionsView({ projectDir, scanId, terminal, onOpenTermi
       getUsage().then(setUsage).catch(() => {});
     }
   }, [detail, loadDetail]);
+
+  // A saved chat's name (#221): after a change the history and the open detail are read again.
+  const nameControls = (tool, sessionId, name) => (
+    <SessionName key={`${tool}:${sessionId}`} tool={tool} sessionId={sessionId} name={name}
+      onChanged={() => {
+        if (tool === 'codex') loadCodex();
+        else {
+          loadList();
+          if (currentId.current === sessionId) loadDetail(sessionId);
+        }
+      }} />
+  );
+  const cardName = (card) => ({ title: card.title, source: card.titleSource, at: card.nameAt });
 
   const onSelect = (kind, id) => {
     // A running terminal lives in its tab; only an exited one opens here.
@@ -364,6 +401,7 @@ export default function SessionsView({ projectDir, scanId, terminal, onOpenTermi
     return (
       <Suspense fallback={<div className="empty-state">Opening terminal…</div>}>
         <TerminalPane key={t.id} terminal={t} onUpdate={onTerminalUpdate}
+          focusRequest={terminal?.id === t.id ? terminalFocusRequest : undefined}
           historyLabel={linked?.kind === 'session' ? 'View transcript' : 'Chat details'}
           onOpenHistory={linked ? () => { setSelected(linked); onShowHistory(); } : null} />
       </Suspense>
@@ -372,7 +410,13 @@ export default function SessionsView({ projectDir, scanId, terminal, onOpenTermi
 
   return (
     <>
-    {terminal && <div className="s-terminal">{pane(terminal)}</div>}
+    {terminal && active && <><div className="session-launch-bar"><span>Start in <code>{projectDir}</code></span>
+      <button className="btn btn-small" disabled={opening || !scanId} onClick={() => onLaunch('claude')}>New Claude Code</button>
+      <button className="btn btn-small" disabled={opening || !scanId} onClick={() => onLaunch('codex')}>New Codex</button>
+      <button className="btn btn-small" onClick={onShowHistory}>History and launch options</button>
+      {launchError && <span className="err-item" role="alert">{launchError}</span>}
+      {launchNote && <span>{launchNote}</span>}
+    </div><div className="s-terminal">{pane(terminal)}</div></>}
     <div className="sessions" hidden={Boolean(terminal)}>
       <div className="s-list">
         <div className="s-scope">
@@ -390,6 +434,7 @@ export default function SessionsView({ projectDir, scanId, terminal, onOpenTermi
           ))}
         </div>
         <div className="s-launch">
+          <div className="launch-destination">Start in <code>{projectDir}</code></div>
           <div className="terminal-actions">
             <button className="btn btn-small" onClick={() => onLaunch('claude')} disabled={!scanId || opening}>New Claude Code</button>
             <button className="btn btn-small" onClick={() => onLaunch('codex')} disabled={!scanId || opening || codexLoading}>New Codex</button>
@@ -402,41 +447,33 @@ export default function SessionsView({ projectDir, scanId, terminal, onOpenTermi
         </div>
         {launchNote && <div className="launch-note">{launchNote}</div>}
         {launchError && <div className="err-item">{launchError}</div>}
-        {filter !== 'claude' && <div className="s-group">
-          <div className="group-label terminal-actions">Codex history
-            <button className="btn btn-small" disabled={codexLoading} onClick={() => loadCodex()}>Refresh</button>
+        <section className="s-group session-history" aria-label="Session history">
+          <div className="group-label terminal-actions">History <span className="s-count">{history.length}</span>
+            <button className="btn btn-small" disabled={codexLoading && filter !== 'claude'} onClick={() => {
+              if (filter !== 'codex') loadList();
+              if (filter !== 'claude') loadCodex();
+            }}>Refresh history</button>
           </div>
-          {codexError && <div className="s-group-note">{codexError}</div>}
-          {codexLoading && <div className="s-group-note">Reading Codex history…</div>}
-          {codex && !codex.sessions.length && <div className="s-group-note">No saved Codex chats on this page.</div>}
-          {codex?.sessions.map((s) => (
-            <button key={s.sessionId} className={`s-row${codexSession?.sessionId === s.sessionId ? ' selected' : ''}`}
-              onClick={() => onSelect('codex', s.sessionId)}>
-              <div className="s-row-title">{s.title || s.preview || terminalTitle(s)}</div>
-              <div className="s-row-meta">Codex · {s.branch || s.sessionId.slice(0, 8)}</div>
-              <div className="s-row-path">{s.cwd}</div>
-            </button>
-          ))}
-          {codex?.nextCursor && <button className="btn btn-small" disabled={codexLoading} onClick={() => loadCodex(codex.nextCursor)}>More Codex chats</button>}
-        </div>}
-        {filter !== 'codex' && listError && <div className="err-item">{listError}</div>}
-        {filter !== 'codex' && !list && !listError && <div className="empty-state">Reading Claude Code sessions…</div>}
-        {filter !== 'codex' && list && (
-          <>
-            <Group title="Claude Code history" kind="session" items={list.sessions} selected={selected} onSelect={onSelect}
-              note={`Full transcripts. Claude Code deletes them after ${list.retentionDays} days without activity.`} />
-            <Group title="Kept after deletion" kind="expired" items={list.expired} selected={selected} onSelect={onSelect} />
-            <Group title="Prompt history only" kind="promptOnly" items={list.promptOnly} selected={selected} onSelect={onSelect}
-              note="Seen only in Claude Code's prompt history: prompts, no replies." />
-            {!list.sessions.length && !list.expired.length && !list.promptOnly.length && (
-              <div className="empty-state">No Claude Code sessions for {dir || 'any project'}.</div>
-            )}
-          </>
-        )}
+          <div className="s-group-note">Last active, newest first</div>
+          {filter !== 'codex' && listError && <div className="err-item">Claude Code: {listError}</div>}
+          {filter !== 'codex' && !list && !listError && <div className="s-group-note">Reading Claude Code history…</div>}
+          {filter !== 'claude' && codexError && <div className="err-item">Codex: {codexError}</div>}
+          {filter !== 'claude' && codexLoading && <div className="s-group-note">Reading Codex history…</div>}
+          {filter !== 'claude' && codex?.nextCursor && <div className="s-group-note">
+            Older Codex chats have not been loaded.{' '}
+            <button className="btn btn-small" disabled={codexLoading} onClick={() => loadCodex(codex.nextCursor)}>More Codex chats</button>
+          </div>}
+          {history.map((s) => <Row key={`${s.kind}:${s.sessionId}`} s={s} kind={s.kind}
+            selected={selected?.kind === s.kind && selected.id === s.sessionId} onSelect={onSelect} />)}
+          {!history.length && (filter === 'codex' || list || listError) && (filter === 'claude' || codex || codexError)
+            && (filter === 'codex' || !listError) && (filter === 'claude' || !codexError)
+            && <div className="empty-state">No saved sessions for {dir || 'any project'}.</div>}
+        </section>
         <TerminalGroup title="Exited terminals" items={exitedTerminals} selectedId={exitedTerminal?.id} onSelect={onSelect} />
         {usage && (
           <div className="usage-note" title={`Kept in ${usage.dataRoot}`}>
-            LayerCake&apos;s own Claude usage: {usage.totals.runs} AI summar{usage.totals.runs === 1 ? 'y' : 'ies'}
+            LayerCake&apos;s own Claude usage: {usage.totals.summaries} AI summar{usage.totals.summaries === 1 ? 'y' : 'ies'}
+            {' '}and {usage.totals.names} automatic naming attempt{usage.totals.names === 1 ? '' : 's'}
             {usage.totals.runs > 0 && `, ${tokens(usage.totals.inputTokens)} in, ${tokens(usage.totals.outputTokens)} out, ${usd(usage.totals.costUSD)}`}
             {usage.totals.interrupted > 0 && (
               <span className="warn" title="LayerCake stopped during these runs, so their usage was never reported">
@@ -458,12 +495,13 @@ export default function SessionsView({ projectDir, scanId, terminal, onOpenTermi
             <div>Codex · {codexSession.sessionId.slice(0, 8)}{codexSession.branch ? ` · ${codexSession.branch}` : ''}</div>
             <code>{codexSession.cwd}</code>
             {codexSession.preview && codexSession.title && <p>{codexSession.preview}</p>}
+            {nameControls('codex', codexSession.sessionId, codexSession.name)}
           </div>
           {codexTerminal
             ? <button className="btn btn-small" onClick={() => onSelect('terminal', codexTerminal.id)}>Open terminal</button>
             : <button className="btn btn-small" disabled={opening || codexLoading || !scanId || pathKey(codexSession.cwd) !== pathKey(projectDir || '')}
-                onClick={() => onLaunch('codex', codexSession.sessionId)}>Resume in Codex</button>}
-          {!codexTerminal && pathKey(codexSession.cwd) !== pathKey(projectDir || '') && <div className="muted">Scan this working directory to resume.</div>}
+                onClick={() => onLaunch('codex', codexSession.sessionId, codexSession.cwd)}>Resume in Codex</button>}
+          {!codexTerminal && pathKey(codexSession.cwd) !== pathKey(projectDir || '') && <button className="btn btn-small" disabled={opening} onClick={() => onLaunch('codex', codexSession.sessionId, codexSession.cwd)}>Open project and resume here</button>}
         </section>}
         {streamError && selected?.kind === 'session' && <div className="err-item">Live updates stopped: {streamError}</div>}
         {selected?.kind === 'session' && detailError && <div className="err-item">{detailError}</div>}
@@ -471,11 +509,15 @@ export default function SessionsView({ projectDir, scanId, terminal, onOpenTermi
         {!selected && <div className="empty-state">Pick a session on the left.</div>}
         {selected?.kind === 'session' && !detail && !detailError && <div className="empty-state">Reading transcript…</div>}
         {selected?.kind === 'session' && detail && (
-          <SessionDetail detail={detail} onSummarize={onSummarize} summarizing={summarizing} summaryError={summaryError}
-            onResume={claudeTerminal ? null : () => onLaunch('claude', detail.sessionId)} resuming={opening ? { busy: true } : null} />
+          <SessionDetail detail={detail} nameControls={nameControls('claude', detail.sessionId, cardName(detail.card))} onSummarize={onSummarize} summarizing={summarizing} summaryError={summaryError}
+            onResume={claudeTerminal ? null : () => onLaunch('claude', detail.sessionId, detail.cwd || projectDir)} resuming={opening ? { busy: true } : null}
+            onAttach={claudeTerminal ? null : () => onAttach(detail.sessionId)}
+            onOpenProject={onResumeProject ? () => onLaunch('claude', detail.sessionId, detail.cwd) : null} />
         )}
-        {selected?.kind === 'expired' && rowFor('expired', selected.id) && <KeptCard card={rowFor('expired', selected.id)} />}
-        {selected?.kind === 'promptOnly' && <PromptOnly id={selected.id} row={rowFor('promptOnly', selected.id)} />}
+        {selected?.kind === 'expired' && rowFor('expired', selected.id) && <KeptCard card={rowFor('expired', selected.id)}
+          nameControls={nameControls('claude', selected.id, cardName(rowFor('expired', selected.id)))} />}
+        {selected?.kind === 'promptOnly' && <PromptOnly id={selected.id} row={rowFor('promptOnly', selected.id)}
+          nameControls={rowFor('promptOnly', selected.id) && nameControls('claude', selected.id, cardName(rowFor('promptOnly', selected.id)))} />}
       </div>
     </div>
     </>

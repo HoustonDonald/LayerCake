@@ -18,6 +18,7 @@
  *  - no Origin header allowed: browsers always send one on a POST, Claude
  *    Code's HTTP client does not, so a web page cannot use these routes even
  *    with the secret.
+ * A body is parsed only after those checks pass (#229).
  * What arrives is held in memory only, reduced to what the UI shows: tool
  * names and one-line summaries, never tool input or output bodies. For the
  * Castle (#159) each session also keeps a bounded ring of reduced records: the
@@ -133,6 +134,34 @@ const CASTLE_EVENTS = new Set([
  */
 const AGENT_REF_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const castleListeners = new Set();
+const turnEndListeners = new Set();
+
+/**
+ * Called with { tool, sessionId } when a session reports that its main agent
+ * finished a turn (the Stop hook): automatic naming's only trigger (#221). Not
+ * a subagent's stop, a failed stop or a Codex interrupt: none of those is a
+ * completed turn.
+ */
+export function onTurnEnd(listener) {
+  turnEndListeners.add(listener);
+  return () => turnEndListeners.delete(listener);
+}
+
+function turnEnded(tool, sessionId, body) {
+  if (str(body.hook_event_name) !== 'Stop' || str(body.agent_id)) return;
+  for (const listener of turnEndListeners) {
+    try {
+      listener({ tool, sessionId });
+    } catch {
+      /* a listener's failure never reaches the hook */
+    }
+  }
+}
+
+/** True while a session's own reports say a turn is open: a reply may still be streaming. */
+export function turnOpenFor(tool, sessionId) {
+  return sessionFor(tool === 'codex' ? `codex:${sessionId}` : sessionId)?.s.turnOpen === true;
+}
 
 /** Called with a session id each time a Castle record is kept; castle.js schedules its push. */
 export function onCastleRecord(listener) {
@@ -640,6 +669,7 @@ function applyPost(l, kind, body, at) {
   if (changed || l.persistError) persist(l);
   if (event !== 'SessionEnd') bindTerminalSession(l.id, id, kind === 'statusline' || event === 'SessionStart');
   if (kind === 'hook') {
+    turnEnded('claude', id, body);
     try {
       keepForCastle(s, id, body, at);
     } catch {
@@ -684,6 +714,8 @@ function applyCodexPost(l, body, at) {
     return;
   }
   if (event !== 'SessionEnd') bindTerminalSession(l.id, rawId);
+  // Read from the post itself: an Interrupt is renamed Stop below, and is not a completed turn.
+  turnEnded('codex', rawId, body);
   if (event === 'SessionEnd') {
     s.ended = true;
     s.endedAt = at;
@@ -727,12 +759,17 @@ function applyCodexPost(l, body, at) {
   });
 }
 
-export function registerIngestRoutes(app) {
+/**
+ * `parseBody` is the JSON body parser. It runs only after the checks that need
+ * no body (no Origin, a known launch, its secret, a known kind), so a caller
+ * without the secret is refused before its body is read (#229).
+ */
+export function registerIngestRoutes(app, parseBody) {
   restoreLaunches().catch(() => {
     /* unreadable app data: launches load one by one as they post, below */
   });
 
-  app.post('/ingest/:id/:secret/:kind', async (req, res) => {
+  const authenticate = async (req, res, next) => {
     const kind = req.params.kind;
     try {
       if (req.get('origin')) return res.status(403).end();
@@ -745,7 +782,19 @@ export function registerIngestRoutes(app) {
       if (!l) return res.status(404).end();
       if (!secretMatches(l.secret, req.params.secret)) return res.status(403).end();
       if (kind !== 'statusline' && kind !== 'hook') return res.status(404).end();
+      res.locals.launch = l;
+      return next();
+    } catch {
+      // Errors are values, as in the handler below (#33).
+      if (!res.headersSent) res.status(kind === 'statusline' ? 200 : 204).end();
+      return undefined;
+    }
+  };
 
+  app.post('/ingest/:id/:secret/:kind', authenticate, parseBody, async (req, res) => {
+    const kind = req.params.kind;
+    const l = res.locals.launch;
+    try {
       const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
       if (l.provider === 'codex') {
         if (kind !== 'hook') return res.status(404).end();

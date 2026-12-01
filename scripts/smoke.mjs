@@ -476,10 +476,14 @@ try {
   check('API refuses a request with no token', (await fetch(`${BASE}/api/manifest`)).status === 403);
   // #196: Express's own errors (a malformed body, before any route) answer
   // with a short JSON message, never its HTML page and stack.
-  const badBody = await fetch(`${BASE}/api/scan`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"dir": ' });
+  const badBody = await fetch(`${BASE}/api/scan`, { method: 'POST', headers: H, body: '{"dir": ' });
   const badText = await badBody.text();
   check('a malformed request body gets a short JSON answer, no stack trace (#196)',
     badBody.status === 400 && /"code":"EBADBODY"/.test(badText) && !/node_modules|at [A-Za-z.]+ \(|<pre>/.test(badText), `${badBody.status} ${badText.slice(0, 200)}`);
+  // #229: without the key a body is never parsed, so a malformed one is refused
+  // by the key check (403), not reported by the parser (400).
+  const keyless = await fetch(`${BASE}/api/scan`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"dir": ' });
+  check('a request without the page key is refused before its body is parsed (#229)', keyless.status === 403, String(keyless.status));
   check(
     'API refuses a wrong token',
     (await fetch(`${BASE}/api/manifest`, { headers: { 'X-LayerCake-Token': 'deadbeef' } })).status === 403

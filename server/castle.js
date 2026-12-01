@@ -29,6 +29,7 @@
  */
 
 import { castleFeed, listLaunches, onCastleRecord, wrappedFor } from './ingest.js';
+import { readName, resolveName, transcriptSource } from './names.js';
 import { isInsideDir, projectSlug, samePathKey } from './paths.js';
 import { liveFrom } from './session-routes.js';
 import { discoverSessions, getReader, liveSessions, readSubagentMeta, subagentFiles } from './sessions.js';
@@ -678,6 +679,13 @@ export function roomState(r, now, provenLive) {
  * transcript readers it follows, so a tick costs one stat per file when
  * nothing changed (jsonl.js returns early).
  */
+/** Who a name came from, as the Castle says it; a prompt shown as a name has no author to credit. */
+function titleBy(source) {
+  if (source === 'you' || source === 'custom') return 'you';
+  if (source === 'ai') return 'claude-code';
+  return source === 'auto' ? 'ai-name' : null;
+}
+
 class Castle {
   constructor(projectDir, tool) {
     this.projectDir = projectDir;
@@ -866,6 +874,9 @@ class Castle {
    */
   async refreshReaders(first) {
     for (const entry of this.entries.values()) {
+      // The chat's saved name, read here so the frame can be built without waiting (#221).
+      const codex = entry.sessionId.startsWith('codex:');
+      entry.nameRecord = await readName(codex ? 'codex' : 'claude', codex ? entry.sessionId.slice(6) : entry.sessionId).catch(() => null);
       if (!entry.reader) continue;
       await entry.reader.refresh().catch(() => false);
       const model = entry.reader.model;
@@ -1100,14 +1111,16 @@ class Castle {
       const codex = entry.sessionId.startsWith('codex:');
       const terminal = this.terminalFor(entry.sessionId);
       const lags = [...entry.lags].sort((a, b) => a - b);
+      // The same name every other view shows (names.js); with none yet, the page shows the id.
+      const named = terminal?.name || resolveName(codex ? 'codex' : 'claude', entry.nameRecord, transcriptSource(entry.reader?.model));
       return {
         sessionId: entry.sessionId,
         tool: codex ? 'codex' : 'claude',
         terminalId: terminal?.id || null,
         index: entry.index,
-        title: terminal?.title || entry.reader?.model.customTitle || entry.reader?.model.aiTitle || null,
+        title: named.source === 'neutral' ? null : named.title,
         // Who named it, so the page can say the title is a name, not an activity (#179).
-        titleBy: terminal?.title || entry.reader?.model.customTitle ? 'you' : entry.reader?.model.aiTitle ? 'claude-code' : null,
+        titleBy: titleBy(named.source),
         // Launched: its hooks drive it (the transcript only backfills).
         source: w || codex ? 'hooks' : 'transcript',
         live,

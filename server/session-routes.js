@@ -14,10 +14,11 @@
 
 import path from 'node:path';
 
-import { dataRoot, readAiSummary, readCards, readLedger, readTerminalLabel, writeCard } from './appdata.js';
+import { dataRoot, readAiSummary, readCards, readLedger, writeCard } from './appdata.js';
 import { computeHealth, HEALTH_STATES } from './health.js';
 import { wrappedFor } from './ingest.js';
 import { readHistory } from './history.js';
+import { applyName, firstTask, readName, resolveName, transcriptSource } from './names.js';
 import { projectSlug, rootState, samePathKey } from './paths.js';
 import {
   discoverSessions,
@@ -28,6 +29,7 @@ import {
   subagentActivity,
 } from './sessions.js';
 import { RUN_TIMEOUT_MS, estimateSummary, sessionCard, summarizeWithClaude } from './summaries.js';
+import { setTerminalName, terminalNameInputs } from './terminal.js';
 import { MAX_TEXT_CHARS } from './transcript.js';
 
 const PREVIEW_CHARS = 300;
@@ -164,8 +166,27 @@ function resumeRefusal(reader, projectDir, live) {
       message: `Claude Code resumes a session only from the folder it started in, and this one started in ${reader.model.cwd || 'another folder'}. Scan that folder to resume it from LayerCake.`,
     };
   }
-  if (live) return { code: 'ERUNNING', message: 'This session is running. Switch to its terminal instead: a second Claude Code on the same session would write into the same transcript.' };
+  if (live) return { code: 'ERUNNING', message: live.kind === 'bg'
+    ? 'This session is running in the background. Attach to its existing process instead of starting a second copy.'
+    : 'This session is running. Switch to its terminal instead: a second Claude Code on the same session would write into the same transcript.' };
   return null;
+}
+
+function attachRefusal(reader, projectDir, live) {
+  const location = resumeRefusal(reader, projectDir, null);
+  if (location) return location;
+  if (live?.kind !== 'bg' || !Number.isInteger(live.pid) || live.pid <= 0) {
+    return { code: 'ENOTBACKGROUND', message: 'This session has no running background process to attach to. Refresh its details; a stopped session can be resumed.' };
+  }
+  return null;
+}
+
+/** Recheck native background-session identity before attaching, never bypass resume guards (#226). */
+export async function attachableSession(sessionId, projectDir) {
+  const reader = await getReader(sessionId);
+  const refusal = attachRefusal(reader, projectDir, await liveFor(reader.sessionId, wrappedView(reader)));
+  if (refusal) throw Object.assign(new Error(`Not attached: ${refusal.message}`), { status: 409, code: refusal.code });
+  return reader.sessionId;
 }
 
 /** The session id to resume in projectDir, or an HTTP-shaped error (#204). */
@@ -264,6 +285,30 @@ function wrappedView(reader) {
 }
 
 /**
+ * Brings each listed terminal's name up to date with the chat in it (names.js):
+ * a pinned or automatic name, a title the provider changed, or the first task
+ * once there is one. A chat whose source is gone keeps the name it had.
+ */
+export async function nameTerminals(terminals) {
+  for (const t of terminals) {
+    const { pending, providerSource } = terminalNameInputs(t.id);
+    if (!t.sessionId) {
+      setTerminalName(t.id, null, pending ? { title: pending, source: 'you', mode: 'manual', at: null } : resolveName(t.tool, null));
+      continue;
+    }
+    const record = await readName(t.tool, t.sessionId);
+    let from = providerSource || {};
+    if (t.tool === 'claude') {
+      const reader = await getReader(t.sessionId).catch(() => null);
+      from = reader ? transcriptSource(reader.model) : {};
+    }
+    const name = resolveName(t.tool, record, from);
+    if (name.source === 'neutral' && t.name && t.name.source !== 'neutral' && t.name.mode === name.mode) continue;
+    setTerminalName(t.id, t.sessionId, name);
+  }
+}
+
+/**
  * Persists a card when it changed, at most once a minute per session. A failure
  * here must not fail the listing, so it is reported rather than thrown.
  */
@@ -349,18 +394,28 @@ export function registerSessionRoutes(app, { projectFor = () => null } = {}) {
         g.lastAt = h.at || g.lastAt;
         byId.set(h.sessionId, g);
       }
-      const promptOnly = [...byId.values()].map((g) => ({
-        ...g,
-        title: clip(g.firstPrompt.replace(/\s+/g, ' ').trim(), 90) || '(no text)',
-        firstPrompt: clip(g.firstPrompt, 400),
-        transcript: 'none',
-        live: false,
-      }));
+      // Its first prompt that states a task, as history.jsonl has them.
+      const taskOf = (id) => firstTask(history.filter((h) => h.sessionId === id).map((h) => ({ kind: 'prompt', text: h.text })));
+      const promptOnly = [...byId.values()].map((g) => {
+        const name = resolveName('claude', null, { prompt: taskOf(g.sessionId) });
+        return {
+          ...g,
+          title: name.title,
+          titleSource: name.source,
+          customTitle: null,
+          aiTitle: null,
+          firstTask: name.source === 'first-prompt' ? name.title : null,
+          firstPrompt: clip(g.firstPrompt, 400),
+          transcript: 'none',
+          live: false,
+        };
+      });
 
       const byRecent = (a, b) => String(b.lastAt || '').localeCompare(String(a.lastAt || ''));
-      await Promise.all([...sessions, ...expired].map(async (card) => {
-        const label = await readTerminalLabel('claude', card.sessionId).catch(() => null);
-        if (label) card.title = label;
+      // After the cards are persisted: a kept card holds what the transcript
+      // said, and LayerCake's own names live in their own records.
+      await Promise.all([...sessions, ...expired, ...promptOnly].map(async (card) => {
+        applyName(card, await readName('claude', card.sessionId));
       }));
       // A refused data folder is reported here, not a 500 for the whole list (#88).
       const data = rootState(dataRoot);
@@ -392,8 +447,9 @@ export function registerSessionRoutes(app, { projectFor = () => null } = {}) {
       // into the page. Re-checked at launch, since running can change.
       const scanId = String(req.query.scanId || '');
       const resume = scanId ? resumeRefusal(reader, projectFor(scanId), live) : { code: 'ESCANGONE', message: 'Scan the project first.' };
+      const attach = attachRefusal(reader, scanId ? projectFor(scanId) : null, live);
       const card = sessionCard(reader.model, { size: reader.size, mtimeMs: reader.mtimeMs }, retention);
-      card.title = await readTerminalLabel('claude', req.params.id).catch(() => null) || card.title;
+      applyName(card, await readName('claude', card.sessionId));
       res.json({
         ...sessionDetail(reader.model),
         card,
@@ -404,6 +460,7 @@ export function registerSessionRoutes(app, { projectFor = () => null } = {}) {
         aiSummary: await readAiSummary(req.params.id).catch(() => null),
         estimate: estimateSummary(reader.model),
         resume: resume ? { ok: false, ...resume } : { ok: true },
+        attach: attach ? { ok: false, ...attach } : { ok: true },
       });
     } catch (err) {
       sendError(res, err);
@@ -523,7 +580,7 @@ export function registerSessionRoutes(app, { projectFor = () => null } = {}) {
     return undefined;
   });
 
-  /** The one route that spends Claude usage. One run at a time. */
+  /** The one route that spends Claude usage; automatic naming has none (naming.js). One summary at a time. */
   app.post('/api/session/:id/summarize', async (req, res) => {
     if (summarizing) return res.status(409).json({ message: 'A summary is already running.', code: 'EBUSY' });
     // Taken before the first await: two requests arriving together would
@@ -559,6 +616,9 @@ export function registerSessionRoutes(app, { projectFor = () => null } = {}) {
         entries: entries.slice(-200).reverse(),
         totals: {
           runs: entries.length,
+          // The two things that spend (#221), counted apart.
+          summaries: entries.filter((e) => e.feature !== 'session-name').length,
+          names: entries.filter((e) => e.feature === 'session-name').length,
           failed: entries.filter((e) => !e.ok).length,
           interrupted: entries.filter((e) => e.status === 'interrupted').length,
           inputTokens: sum('inputTokens') + sum('cacheCreationTokens') + sum('cacheReadTokens'),

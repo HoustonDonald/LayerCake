@@ -60,7 +60,7 @@ function mutedFrom(stored) {
   return new Map(Object.entries(stored).filter(([, shown]) => typeof shown === 'string'));
 }
 
-export default function useWatch(scanId, platform) {
+export default function useWatch(scanId, platform, active = true, onPathsChanged) {
   const [changes, setChanges] = useState([]);
   const [ready, setReady] = useState(null);
   const [error, setError] = useState(null);
@@ -75,6 +75,7 @@ export default function useWatch(scanId, platform) {
   // takes effect only where the browser already allows it; otherwise the bar
   // says it needs allowing again.
   useEffect(() => {
+    if (!active) return undefined;
     let alive = true;
     getPrefs()
       .then((p) => {
@@ -90,7 +91,7 @@ export default function useWatch(scanId, platform) {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [active]);
 
   const keyOf = useMemo(() => muteKeyFor(platform), [platform]);
   const isMuted = useCallback((p) => muted.has(keyOf(p)), [muted, keyOf]);
@@ -98,6 +99,8 @@ export default function useWatch(scanId, platform) {
   // A ref, not state: suppression is consulted inside the stream callback, and
   // a stale closure over state would let a just-saved file through.
   const suppressed = useRef(new Map());
+  const changedCallback = useRef(onPathsChanged);
+  changedCallback.current = onPathsChanged;
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
   // Same reason: the stream callback is bound once per scan, and a mute set
@@ -137,6 +140,11 @@ export default function useWatch(scanId, platform) {
     setChanges([]);
     setReady(null);
     setError(null);
+  }, [scanId]);
+
+  useEffect(() => {
+    setReady(null);
+    if (!active) return undefined;
     if (!scanId) return undefined;
 
     const stop = watchScan(scanId, {
@@ -146,6 +154,7 @@ export default function useWatch(scanId, platform) {
       },
       onError: (message) => setError(message),
       onChange: (payload) => {
+        changedCallback.current?.((payload?.changes || []).map((c) => c.absPath));
         const now = Date.now();
         const incoming = (payload?.changes || []).filter((c) => {
           const until = suppressed.current.get(pathKey(c.absPath));
@@ -176,7 +185,7 @@ export default function useWatch(scanId, platform) {
     });
 
     return stop;
-  }, [scanId]);
+  }, [scanId, active]);
 
   /**
    * Must be called from a click. Chrome refuses Notification.requestPermission

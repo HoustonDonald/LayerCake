@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 
-import { compareSnapshot, createSnapshot, listSnapshots, restore } from '../api.js';
+import { compareSnapshot, createSnapshot, getSnapshotFile, listSnapshots, readFile, restore } from '../api.js';
+import DiffView from './DiffView.jsx';
 
 const STATUS_LABEL = {
   same: 'unchanged',
@@ -34,6 +35,11 @@ export default function SnapshotPanel({ scanId, onRestored }) {
   const [error, setError] = useState(null);
   const [outcome, setOutcome] = useState(null);
   const [label, setLabel] = useState('');
+  const [diffPath, setDiffPath] = useState(null);
+  const [diffResult, setDiffResult] = useState(null);
+  const [diffError, setDiffError] = useState(null);
+  const [diffBusy, setDiffBusy] = useState(false);
+  const diffRequest = useRef(0);
 
   const refresh = useCallback(async () => {
     try {
@@ -71,9 +77,14 @@ export default function SnapshotPanel({ scanId, onRestored }) {
   }
 
   async function open(id) {
+    diffRequest.current += 1;
     setSelected(id);
     setComparison(null);
     setChecked(new Set());
+    setDiffPath(null);
+    setDiffResult(null);
+    setDiffError(null);
+    setDiffBusy(false);
     setOutcome(null);
     setError(null);
     setBusy(true);
@@ -99,6 +110,11 @@ export default function SnapshotPanel({ scanId, onRestored }) {
 
   /** Compares `id` against disk under the current scan and preselects what differs. */
   async function compare(id) {
+    diffRequest.current += 1;
+    setDiffPath(null);
+    setDiffResult(null);
+    setDiffError(null);
+    setDiffBusy(false);
     const cmp = await compareSnapshot(id, scanId);
     setComparison(cmp);
     // Preselect only what actually differs and can be put back, a file gone
@@ -115,6 +131,46 @@ export default function SnapshotPanel({ scanId, onRestored }) {
           .map((r) => r.absPath)
       )
     );
+  }
+
+  async function showDiff(row) {
+    if (diffPath === row.absPath) {
+      diffRequest.current += 1;
+      setDiffPath(null);
+      setDiffResult(null);
+      setDiffError(null);
+      setDiffBusy(false);
+      return;
+    }
+    const request = ++diffRequest.current;
+    setDiffPath(row.absPath);
+    setDiffResult(null);
+    setDiffError(null);
+    setDiffBusy(true);
+    try {
+      const saved = await getSnapshotFile(selected, row.absPath);
+      const current = row.status === 'missing' ? null : await readFile(scanId, row.absPath);
+      if (request !== diffRequest.current) return;
+      if (current?.error) throw new Error(current.error.message);
+      if (current?.truncated) throw new Error('The current file exceeds the 2 MB text preview limit.');
+      const contents = [saved.content, current?.content].filter((text) => text != null);
+      if (contents.some((text) => text.includes('\0') || text.includes('\ufffd'))) {
+        throw new Error('This file is not valid plain UTF-8 text, so a line diff is unavailable.');
+      }
+      setDiffResult({
+        path: row.absPath,
+        before: saved.content,
+        after: current?.content ?? '',
+        capturedMtime: saved.entry.mtime,
+        currentMtime: current?.mtime || null,
+        snapshotAt: comparison?.manifest?.createdAt || null,
+        missing: !current,
+      });
+    } catch (err) {
+      if (request === diffRequest.current) setDiffError(err.message);
+    } finally {
+      if (request === diffRequest.current) setDiffBusy(false);
+    }
   }
 
   function toggle(absPath) {
@@ -250,10 +306,34 @@ export default function SnapshotPanel({ scanId, onRestored }) {
                         {STATUS_LABEL[r.status]}
                         {r.restorable === false && <span className="snap-blocked"> · cannot restore here</span>}
                       </td>
+                      <td className="snap-diff-action">
+                        {(r.status === 'changed' || r.status === 'missing') && (
+                          <button className="btn btn-small" onClick={() => showDiff(r)} disabled={busy || !scanId}>
+                            {diffPath === r.absPath ? 'Hide diff' : 'Show diff'}
+                          </button>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
+
+              {diffBusy && <div className="snap-diff-state">Loading file comparison…</div>}
+              {diffError && <div className="notice info snap-diff-state">Cannot show this file diff: {diffError}</div>}
+              {diffResult && (
+                <section className="snap-diff" aria-label="Snapshot file diff">
+                  <div className="snap-diff-meta">
+                    <strong>{diffResult.path}</strong>
+                    <span>Snapshot: {when(diffResult.snapshotAt) || 'unknown time'}</span>
+                    <span>File modified at capture: {when(diffResult.capturedMtime) || 'unknown time'}</span>
+                    <span>{diffResult.missing
+                      ? 'Current file: missing'
+                      : `Current file modified: ${when(diffResult.currentMtime) || 'unknown time'}`}</span>
+                    <span>Diff direction: snapshot → current disk</span>
+                  </div>
+                  <DiffView before={diffResult.before} after={diffResult.after} beforeLabel="snapshot" afterLabel="current file" />
+                </section>
+              )}
 
               <div className="snap-footer">
                 <button

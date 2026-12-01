@@ -1,630 +1,304 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-
-import { createFile, deleteFile, getManifest, getPrefs, getSession, getTerminalStates, listSessions, listTerminals, readFile, savePrefs, scan, terminalAction } from './api.js';
-import useWatch from './useWatch.js';
-import { pathKey } from './sessionFormat.js';
-
-/**
- * A snapshot id (its UTC creation time, 2026-09-28T00-32-29-981Z) as local
- * time, the way the snapshot list shows it; the id itself if it is not one.
- */
-function snapshotTime(id) {
-  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z/.exec(String(id));
-  if (!m) return String(id);
-  const t = new Date(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`);
-  return Number.isNaN(t.getTime()) ? String(id) : t.toLocaleString();
-}
-
-/**
- * A file read, plus what its scan entry says about it. The category comes from
- * the entry, not the read: the editor needs it to know whether this is
- * executable content, and the server makes the same distinction from the same
- * source. The note (why a file is not read, or the link it is reached through,
- * #144) and why it is read only (#126) are said where the file is opened.
- */
-function withEntry(result, entry) {
-  return { ...result, category: entry?.category, note: entry?.note || null, readOnly: entry?.readOnly || null };
-}
-import LineageTree from './components/LineageTree.jsx';
-import FileViewer from './components/FileViewer.jsx';
-import FlattenView from './components/FlattenView.jsx';
-import FileEditor from './components/FileEditor.jsx';
-import SnapshotPanel from './components/SnapshotPanel.jsx';
+import { getPrefs, getTerminalStates, listTerminals, savePrefs, scan, startTerminal, terminalAction } from './api.js';
+import ProjectWorkspace from './ProjectWorkspace.jsx';
+import ProjectTabs from './components/ProjectTabs.jsx';
+import OpenProjectDialog from './components/OpenProjectDialog.jsx';
 import ToolSettings, { ToolSelector } from './components/ToolSettings.jsx';
-import SessionTabs from './components/SessionTabs.jsx';
-import SessionsView from './components/SessionsView.jsx';
-import CastleView from './components/CastleView.jsx';
-import WatchBanner from './components/WatchBanner.jsx';
-
-/**
- * Which memory files the project's current session actually loaded, for the
- * Explorer overlay. "Current" is a running session whose working directory is
- * the scanned one, else the most recent session there. Null when there is none.
- */
-async function loadOverlay(projectDir) {
-  const list = await listSessions(projectDir);
-  const here = list.sessions.filter((s) => pathKey(s.cwd) === pathKey(projectDir));
-  const current = here.find((s) => s.live) || here[0];
-  if (!current) return null;
-  const detail = await getSession(current.sessionId);
-  const byKey = new Map();
-  for (const i of detail.instructions) {
-    const k = pathKey(i.path);
-    if (!byKey.has(k)) byKey.set(k, i.reason);
-  }
-  return {
-    sessionId: current.sessionId,
-    title: current.title,
-    live: current.live,
-    version: detail.version,
-    // No record is not the same as "nothing loaded": Claude Code writes the
-    // instruction record only from about 2.1.265, and 28 of 44 real sessions
-    // predate it. Badges appear only when the session recorded its loads.
-    recorded: detail.instructions.length > 0,
-    byKey,
-    instructions: detail.instructions,
-  };
-}
-
-// The last and recent folders are kept in LayerCake's own data folder (#198,
-// /api/prefs): each run is a new browser origin (a new port), so the browser's
-// storage starts empty every time.
-const MAX_RECENT = 6;
-const ACTIVE_TERMINAL = 'layercake-active-terminal';
+import ToolUpdates from './components/ToolUpdates.jsx';
+import SessionNaming from './components/SessionNaming.jsx';
+import { projectKey, projectName, restoreProjects, MAX_PROJECTS } from './projects.js';
+import { terminalTitle, toolLabel } from './sessionFormat.js';
 
 export default function App() {
-  const [dir, setDir] = useState('');
+  const [projects, setProjects] = useState([]);
+  const [activeId, setActiveId] = useState(null);
+  const [globalView, setGlobalView] = useState(null);
+  const [ready, setReady] = useState(false);
   const [recent, setRecent] = useState([]);
-  const [lineage, setLineage] = useState(null);
-  const [scanning, setScanning] = useState(false);
-  const [scanError, setScanError] = useState(null);
-  const [lastTerminal, setLastTerminal] = useState(() => {
-    try { return sessionStorage.getItem(ACTIVE_TERMINAL); } catch { return null; }
-  });
-  const [mode, setMode] = useState(lastTerminal ? 'sessions' : 'explorer');
+  const [opening, setOpening] = useState(false);
+  const [allSessions, setAllSessions] = useState(false);
+  const [error, setError] = useState(null);
   const [terminals, setTerminals] = useState(null);
   const [terminalRules, setTerminalRules] = useState(null);
+  const [terminalRequest, setTerminalRequest] = useState(null);
+  const [closing, setClosing] = useState(null);
+  const [closeBusy, setCloseBusy] = useState(false);
+  const [launching, setLaunching] = useState(null);
+  const [pendingLaunches, setPendingLaunches] = useState(() => new Set());
+  const [navigationRevision, setNavigationRevision] = useState(0);
+  const [configRevisions, setConfigRevisions] = useState({});
+  const [userTool, setUserTool] = useState('claude');
+  const [userNavigation, setUserNavigation] = useState(null);
+  const [userFile, setUserFile] = useState(null);
+  const projectsRef = useRef(projects);
+  const activeRef = useRef(activeId);
+  const terminalRef = useRef(terminals);
+  const controls = useRef(new Map());
+  const navigation = useRef({});
   const terminalRevision = useRef(0);
-  const [settingsTool, setSettingsTool] = useState('claude');
-  const [codexNavigation, setCodexNavigation] = useState({});
-  const [claudeUserFile, setClaudeUserFile] = useState(null);
-  const [selected, setSelected] = useState(null);
-  const [file, setFile] = useState(null);
-  const [fileLoading, setFileLoading] = useState(false);
-  const [editing, setEditing] = useState(false);
-  // Lifted out of FileEditor so the watch banner can warn before a re-scan
-  // discards a draft. The editor still owns the text.
-  const [editorDirty, setEditorDirty] = useState(false);
-  // The write policy is served, never assumed, so the UI and the guards cannot
-  // disagree about what is editable.
-  const [policy, setPolicy] = useState(null);
-  const [overlay, setOverlay] = useState(null);
-  // The outcome of a create or delete, kept on screen after the rescan that
-  // follows it (which clears the selection), with the undo snapshot id.
-  const [flash, setFlash] = useState(null);
+  const launchRef = useRef(null);
+  const preferencesLoaded = useRef(false);
+  const viewRef = useRef(globalView);
+  projectsRef.current = projects;
+  activeRef.current = activeId;
+  terminalRef.current = terminals;
+  viewRef.current = globalView;
+
+  useEffect(() => {
+    let alive = true;
+    getPrefs().then((prefs) => {
+      if (!alive) return;
+      const restored = restoreProjects(prefs);
+      preferencesLoaded.current = true;
+      navigation.current = Object.fromEntries(restored.projects.map((p) => [p.id, p.navigation]));
+      setProjects(restored.projects);
+      setActiveId(restored.activeId);
+      setRecent(prefs.recent || []);
+    }).catch((err) => alive && setError(`Could not restore projects: ${err.message}`))
+      .finally(() => alive && setReady(true));
+    return () => { alive = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!ready || !preferencesLoaded.current) return undefined;
+    const timer = setTimeout(() => {
+      savePrefs({
+        openProjects: projects.map((p) => ({ dir: p.dir, navigation: navigation.current[p.id] || {} })),
+        activeProject: projects.find((p) => p.id === activeId)?.dir || null,
+        lastDir: projects.find((p) => p.id === activeId)?.dir || null,
+        recent,
+      }).catch((err) => setError(`Could not remember projects: ${err.message}`));
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [ready, projects, activeId, recent, navigationRevision]);
+
+  const register = useCallback((id, control) => {
+    if (control) controls.current.set(id, control);
+    else controls.current.delete(id);
+  }, []);
+  const onNavigate = useCallback((id, value) => {
+    if (JSON.stringify(navigation.current[id]) === JSON.stringify(value)) return;
+    navigation.current[id] = value;
+    setNavigationRevision((n) => n + 1);
+  }, []);
+  const canLeave = () => !activeRef.current || controls.current.get(activeRef.current)?.leave() !== false;
+  const activate = (id) => {
+    if ((id !== activeRef.current || globalView) && !canLeave()) return false;
+    setActiveId(id);
+    setGlobalView(null);
+    setAllSessions(false);
+    return true;
+  };
 
   const updateTerminal = useCallback((terminal) => {
     terminalRevision.current += 1;
-    // Merged, not replaced: a terminal's own stream does not carry `activity`,
-    // which only the list's poll works out (#207).
-    setTerminals((previous) => previous?.some((item) => item.id === terminal.id)
-      ? previous.map((item) => item.id === terminal.id ? { ...item, ...terminal } : item)
-      : [terminal, ...(previous || [])]);
+    const current = terminalRef.current || [];
+    const next = current.some((t) => t.id === terminal.id)
+      ? current.map((t) => t.id === terminal.id ? { ...t, ...terminal } : t)
+      : [terminal, ...current];
+    terminalRef.current = next;
+    setTerminals(next);
   }, []);
-
   useEffect(() => {
     getTerminalStates().then(setTerminalRules).catch(() => {});
-  }, []);
-
-  useEffect(() => {
     let alive = true;
     let timer;
     const poll = async () => {
       const revision = terminalRevision.current;
       try {
         const items = await listTerminals();
-        if (alive && revision === terminalRevision.current) setTerminals(items);
-      } catch { /* Keep the last list while the server is unavailable. */ }
+        if (alive && revision === terminalRevision.current) { terminalRef.current = items; setTerminals(items); }
+      } catch { /* The last known sessions remain visible while disconnected. */ }
       if (alive) timer = setTimeout(poll, 2500);
     };
     poll();
     return () => { alive = false; clearTimeout(timer); };
   }, []);
 
-  // Live filesystem events for the current scan. Reports only: re-scanning is
-  // the user's call, because it replaces the lineage under whatever is open.
-  const {
-    changes: watchChanges,
-    ready: watchReady,
-    error: watchError,
-    clear: clearWatch,
-    suppress: suppressWatch,
-    notify,
-    notifyError,
-    notifySupported,
-    enableNotifications,
-    disableNotifications,
-    mute: watchMute,
-  } = useWatch(lineage?.scanId, lineage?.platform);
-
-  useEffect(() => {
-    getManifest()
-      .then((m) => setPolicy(m.write))
-      .catch(() => setPolicy(null));
-  }, []);
-
-  const runScan = useCallback(
-    async (target) => {
-      const value = (target ?? dir).trim();
-      if (!value) return;
-      setScanning(true);
-      setScanError(null);
-      setFile(null);
-      setSelected(null);
-      try {
-        const result = await scan(value);
-        setLineage(result);
-        // The box takes the scanned folder's own spelling, unless it was edited
-        // while the scan ran: the scan on load is not the user's, and replacing
-        // what they typed meanwhile submitted a path nobody typed (#180).
-        setDir((cur) => (cur.trim() === value ? result.projectDir : cur));
-        setRecent((prev) => {
-          const next = [result.projectDir, ...prev.filter((p) => p !== result.projectDir)].slice(
-            0,
-            MAX_RECENT
-          );
-          // Idempotent, so React running this updater twice costs a repeat only.
-          savePrefs({ lastDir: result.projectDir, recent: next }).catch(() => {});
-          return next;
-        });
-        return result;
-      } catch (err) {
-        setScanError(err.message);
-        setLineage(null);
-        return null;
-      } finally {
-        setScanning(false);
-      }
-    },
-    [dir]
-  );
-
-  // The overlay is a convenience on the Explorer, so a failure to read sessions
-  // simply leaves it off rather than raising an error over the lineage.
-  useEffect(() => {
-    let alive = true;
-    setOverlay(null);
-    if (!lineage?.projectDir) return undefined;
-    loadOverlay(lineage.projectDir)
-      .then((o) => alive && setOverlay(o))
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [lineage]);
-
-  // Scan the remembered directory once on load, so a reopened window lands
-  // ready. The box takes it only if nothing was typed while it loaded (#180).
-  useEffect(() => {
-    let alive = true;
-    getPrefs()
-      .then((p) => {
-        if (!alive) return;
-        if (Array.isArray(p.recent)) setRecent(p.recent.slice(0, MAX_RECENT));
-        if (p.lastDir) {
-          setDir((cur) => cur || p.lastDir);
-          runScan(p.lastDir);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Leaving the editor unmounts it, and the draft lives only there, so every
-  // way out asks first while there are unsaved changes: another view, another
-  // file, another scan (#52). The watch banner's Rescan asks in its own bar.
-  // Asking was chosen over keeping the draft for later: a kept draft would have
-  // to be matched back to its file after a rescan or a save elsewhere, which is
-  // the same stale-draft risk the editor's reset exists to prevent.
-  const leaveEditorOk = useCallback(
-    () =>
-      !(editing && editorDirty) ||
-      window.confirm(
-        `You have unsaved changes to ${file?.path}.\n\nOK discards them and leaves the editor. Cancel keeps editing.`
-      ),
-    [editing, editorDirty, file]
-  );
-
-  // Closing the window, or reloading it, with unsaved editor changes asks
-  // first, through the browser's own prompt (#71; owner decision 11). Only
-  // while the draft is dirty: the exe's window then stays open, and the exe
-  // running, until the prompt is answered, which no one should meet for nothing.
-  useEffect(() => {
-    if (!(editing && editorDirty)) return undefined;
-    const ask = (e) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-    window.addEventListener('beforeunload', ask);
-    return () => window.removeEventListener('beforeunload', ask);
-  }, [editing, editorDirty]);
-
-  const switchMode = (next) => {
-    if (next !== mode && leaveEditorOk()) {
-      setEditing(false);
-      setMode(next);
-    }
+  const addProject = (dir, lineage = null) => {
+    const id = projectKey(dir);
+    if (projectsRef.current.some((p) => p.id === id)) return id;
+    if (projectsRef.current.length >= MAX_PROJECTS) throw new Error(`Close a project before opening another (${MAX_PROJECTS} open projects).`);
+    const project = { id, dir, initialScan: lineage, navigation: {} };
+    preferencesLoaded.current = true;
+    projectsRef.current = [...projectsRef.current, project];
+    setProjects(projectsRef.current);
+    return id;
   };
-
-  const selectTerminal = useCallback((id) => {
-    setLastTerminal(id);
-    try {
-      if (id) sessionStorage.setItem(ACTIVE_TERMINAL, id);
-      else sessionStorage.removeItem(ACTIVE_TERMINAL);
-    } catch { /* the current window can still switch */ }
+  const openProject = async (dir) => {
+    const known = projectsRef.current.find((p) => p.id === projectKey(dir));
+    if (known) return activate(known.id);
+    const result = await scan(dir);
+    if (!canLeave()) return false;
+    const id = addProject(result.projectDir, result);
+    setActiveId(id);
+    setGlobalView(null);
+    setRecent((old) => [result.projectDir, ...old.filter((p) => projectKey(p) !== id)].slice(0, 12));
+    return true;
+  };
+  // A name's menu can lead to the naming setting (#221). It only opens it.
+  const showNamingSettings = useRef(null);
+  showNamingSettings.current = () => {
+    if (!canLeave()) return;
+    setGlobalView('user');
+    setAllSessions(false);
+    setTimeout(() => document.getElementById('session-naming')?.scrollIntoView?.({ block: 'nearest' }), 0);
+  };
+  useEffect(() => {
+    const open = () => showNamingSettings.current();
+    window.addEventListener('layercake:naming-settings', open);
+    return () => window.removeEventListener('layercake:naming-settings', open);
   }, []);
-
   const openTerminal = (id) => {
-    if (!leaveEditorOk()) return;
-    setEditing(false);
-    selectTerminal(id);
-    setMode('sessions');
-  };
-
-  // The History tab: the Sessions view with no terminal in front of it.
-  const openHistory = () => openTerminal(null);
-
-  // The Keep mark (#205): which sessions move to Windows Terminal as LayerCake closes.
-  const keepTerminal = (id, keep) => {
-    terminalAction(id, 'keep', { keep }).then(updateTerminal).catch(() => { /* the next poll shows what the server holds */ });
-  };
-
-  const switchSettingsTool = (tool) => {
-    if (tool !== settingsTool && leaveEditorOk()) {
-      setEditing(false);
-      setSettingsTool(tool);
-    }
-  };
-
-  // Takes the scan id rather than reading lineage, so a file can be opened in
-  // a scan that has only just replaced the one this render closed over.
-  const loadEntry = useCallback(async (scanId, entry, { edit = false } = {}) => {
-    setSelected(entry.absPath);
-    setMode('explorer');
-    setEditing(false);
-    setFileLoading(true);
+    const terminal = terminalRef.current?.find((t) => t.id === id);
+    if (!terminal || !canLeave()) return;
     try {
-      const result = await readFile(scanId, entry.absPath);
-      setFile(withEntry(result, entry));
-      if (edit && !result.error) setEditing(true);
-    } catch (err) {
-      setFile({ path: entry.absPath, kind: 'text', error: { code: 'EREQ', message: err.message } });
-    } finally {
-      setFileLoading(false);
-    }
+      const projectId = addProject(terminal.cwd);
+      setActiveId(projectId);
+      setGlobalView(null);
+      setAllSessions(false);
+      setTerminalRequest({ projectId, id, sequence: Date.now() });
+    } catch (err) { setError(err.message); }
+  };
+
+  const resumeProject = async (cwd, tool, sessionId, options) => {
+    if (launchRef.current) throw new Error('A session is already opening.');
+    const origin = activeRef.current;
+    const destination = projectKey(cwd);
+    launchRef.current = destination;
+    setLaunching(destination);
+    try {
+      const result = await scan(cwd);
+      const projectId = addProject(result.projectDir, result);
+      const terminal = await startTerminal({ ...options, scanId: result.scanId, tool, resume: sessionId });
+      if (terminal.id) {
+        updateTerminal(terminal);
+        if (activeRef.current === origin && !viewRef.current) openTerminal(terminal.id);
+      } else if (activeRef.current === origin && !viewRef.current && canLeave()) {
+        setActiveId(projectId);
+        setGlobalView(null);
+      }
+      return terminal;
+    } finally { launchRef.current = null; setLaunching(null); }
+  };
+
+  const configChanged = useCallback((source, paths) => {
+    if (!paths?.length) return;
+    // User and ancestor config can be inherited by several open projects.
+    setConfigRevisions((old) => Object.fromEntries(projectsRef.current.map((p) => [p.id,
+      p.id === source || controls.current.get(p.id)?.affected(paths) === false ? old[p.id] || 0 : (old[p.id] || 0) + 1])));
   }, []);
 
-  const onSelect = useCallback(
-    async (entry) => {
-      if (!leaveEditorOk()) return;
-      setFlash(null);
-      await loadEntry(lineage.scanId, entry);
-    },
-    [lineage, leaveEditorOk, loadEntry]
-  );
+  const launchState = useCallback((id, busy) => setPendingLaunches((previous) => {
+    const next = new Set(previous);
+    if (busy) next.add(id); else next.delete(id);
+    return next;
+  }), []);
 
-  // After a save the file on disk has a new mtime. Re-reading keeps the next
-  // save's conflict check honest instead of comparing against a stale value.
-  const reloadSelected = useCallback(async () => {
-    if (!lineage || !selected) return;
-    const entry = lineage.levels
-      .flatMap((l) => l.entries)
-      .find((e) => e.absPath === selected);
-    const result = await readFile(lineage.scanId, selected);
-    setFile(withEntry(result, entry));
-  }, [lineage, selected]);
-
-  // LayerCake's own writes are filesystem changes like any other, so they would
-  // announce themselves in the banner. Suppressing them keeps it a report of
-  // what happened OUTSIDE this window, which is the only part the user cannot
-  // already see on screen.
-  const onFileSaved = useCallback(async () => {
-    if (selected) suppressWatch([selected]);
-    await reloadSelected();
-  }, [selected, suppressWatch, reloadSelected]);
-
-  const onRestored = useCallback(
-    async (res) => {
-      if (res?.restored?.length) suppressWatch(res.restored);
-      // A "Deleted ... restore it from Snapshots" banner is done once that
-      // file is back; it used to outlive the restore (#133).
-      const back = new Set((res?.restored || []).map(pathKey));
-      setFlash((f) => (f?.deleted && back.has(pathKey(f.deleted)) ? null : f));
-      // A file that was gone from disk is back (#92), and the lineage does not
-      // list it yet: rescan, so it can be opened again.
-      const known = new Set((lineage?.levels || []).flatMap((l) => l.entries).map((e) => pathKey(e.absPath)));
-      if ((res?.restored || []).some((p) => !known.has(pathKey(p)))) {
-        clearWatch();
-        await runScan(lineage.projectDir);
-        return;
+  const removeProject = (id) => {
+    const next = projectsRef.current.filter((p) => p.id !== id);
+    projectsRef.current = next;
+    setProjects(next);
+    delete navigation.current[id];
+    setTerminalRequest((request) => request?.projectId === id ? null : request);
+    if (activeRef.current === id) setActiveId(next[0]?.id || null);
+    setClosing(null);
+  };
+  const requestClose = (id) => {
+    if (launching || pendingLaunches.size) return;
+    const running = terminalRef.current?.filter((t) => t.running && projectKey(t.cwd) === id) || [];
+    if (running.length) { setError(null); setClosing(id); }
+    else if (controls.current.get(id)?.leave() !== false) removeProject(id);
+  };
+  const closeProject = async (action) => {
+    if (controls.current.get(closing)?.leave() === false) { setClosing(null); return; }
+    setCloseBusy(true);
+    setError(null);
+    try {
+      const running = terminalRef.current?.filter((t) => t.running && projectKey(t.cwd) === closing) || [];
+      for (const t of running) {
+        await terminalAction(t.id, action);
+        const deadline = Date.now() + 5000;
+        let state;
+        do {
+          state = (await listTerminals()).find((item) => item.id === t.id);
+          if (!state?.running) break;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        } while (Date.now() < deadline);
+        if (state?.running) throw new Error(`${terminalTitle(t)} has not ended yet. The project was kept open.`);
+        updateTerminal(state || { ...t, running: false });
       }
-      await reloadSelected();
-    },
-    [suppressWatch, reloadSelected, lineage, clearWatch, runScan]
-  );
+      removeProject(closing);
+    } catch (err) { setError(err.message); }
+    finally { setCloseBusy(false); }
+  };
 
-  // #15. Both rescan afterwards, because the scan result is the allowlist: a
-  // new file cannot be opened, nor a deleted one forgotten, until it is redone.
-  const onCreate = useCallback(
-    async ({ option, name, ext, acknowledge }) => {
-      if (!leaveEditorOk()) return false;
-      const res = await createFile({
-        scanId: lineage.scanId,
-        createId: option.id,
-        name,
-        ext,
-        acknowledgeExecutable: acknowledge,
-      });
-      suppressWatch([res.absPath]);
-      clearWatch();
-      const next = await runScan(lineage.projectDir);
-      setFlash({ text: `Created ${res.absPath} from a template.`, sub: res.notice });
-      const entry = next?.levels.flatMap((l) => l.entries).find((e) => pathKey(e.absPath) === pathKey(res.absPath));
-      if (entry) await loadEntry(next.scanId, entry, { edit: true });
-      return true;
-    },
-    [lineage, leaveEditorOk, suppressWatch, clearWatch, runScan, loadEntry]
-  );
+  const running = terminals?.filter((t) => t.running) || [];
+  const activeProject = projects.find((p) => p.id === activeId);
+  useEffect(() => {
+    document.title = globalView === 'user' ? 'User Settings · LayerCake'
+      : activeProject ? `${projectName(activeProject.dir)} · ${activeProject.dir} · LayerCake` : 'LayerCake';
+  }, [activeProject?.dir, globalView]);
 
-  const onDelete = useCallback(
-    async (target) => {
-      const res = await deleteFile({ scanId: lineage.scanId, path: target.path, expectedMtime: target.mtime || null });
-      suppressWatch([res.absPath]);
-      clearWatch();
-      await runScan(lineage.projectDir);
-      // Local time first, as the snapshot list shows it; the id, which is UTC,
-      // stays for `layercake restore <id>` (#133). The banner remembers the
-      // file, so restoring it clears the banner (onRestored).
-      setFlash({
-        text: `Deleted ${res.absPath}. The snapshot taken ${snapshotTime(res.undoSnapshotId)} (${res.undoSnapshotId}) holds it; restore it from Snapshots.`,
-        sub: res.notice,
-        deleted: res.absPath,
-      });
-    },
-    [lineage, suppressWatch, clearWatch, runScan]
-  );
-
-  const rescanCurrent = useCallback(() => {
-    clearWatch();
-    runScan(lineage?.projectDir || dir);
-  }, [clearWatch, runScan, lineage, dir]);
-
-  const openTerminals = terminals?.filter((terminal) => terminal.running) || [];
-  // The terminal in front in the Sessions view: the tab last chosen, while it
-  // runs. With none, Sessions shows history.
-  const activeTerminal = openTerminals.find((terminal) => terminal.id === lastTerminal) || null;
-  const navigationKey = mode === 'user' ? 'user' : `project:${pathKey(lineage?.projectDir)}`;
-  const rememberCodexNavigation = (update) => setCodexNavigation((previous) => ({
-    ...previous, [navigationKey]: update(previous[navigationKey]),
-  }));
-
-  return (
-    <div className="app">
-      <header className="header">
-        <div className="brand">
-          Layer<span>Cake</span>
-        </div>
-
-        <form
-          className="path-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (leaveEditorOk()) runScan();
-          }}
-        >
-          <input
-            value={dir}
-            onChange={(e) => setDir(e.target.value)}
-            placeholder="C:\dev\my-project"
-            spellCheck={false}
-            autoComplete="off"
-          />
-          <button className="btn btn-primary" type="submit" disabled={scanning || !dir.trim()}>
-            {scanning ? 'Scanning…' : 'Scan'}
-          </button>
-        </form>
-
-        <div className="modes">
-          <button
-            className={mode === 'explorer' ? 'active' : ''}
-            onClick={() => switchMode('explorer')}
-          >
-            Explorer
-          </button>
-          <button className={mode === 'user' ? 'active' : ''} onClick={() => switchMode('user')}>
-            User Settings
-          </button>
-          <button
-            className={mode === 'flat' ? 'active' : ''}
-            onClick={() => switchMode('flat')}
-            disabled={!lineage}
-          >
-            Flattened
-          </button>
-          <button
-            className={mode === 'snapshots' ? 'active' : ''}
-            onClick={() => switchMode('snapshots')}
-            disabled={!lineage}
-          >
-            Snapshots
-          </button>
-          <button className={mode === 'sessions' ? 'active' : ''} onClick={() => switchMode('sessions')}>
-            Sessions
-          </button>
-          <button className={mode === 'castle' ? 'active' : ''} onClick={() => switchMode('castle')} disabled={!lineage}>
-            Castle
-          </button>
-        </div>
-
-        {recent.length > 1 && (
-          <div className="recent">
-            <span className="recent-label">recent</span>
-            {recent.slice(1).map((p) => (
-              <button key={p} className="chip" onClick={() => leaveEditorOk() && runScan(p)} title={p}>
-                {p}
-              </button>
-            ))}
-          </div>
-        )}
-      </header>
-
-      {openTerminals.length > 0 && (
-        <SessionTabs terminals={openTerminals} rules={terminalRules}
-          selectedId={mode === 'sessions' ? activeTerminal?.id || null : null}
-          historySelected={mode === 'sessions' && !activeTerminal}
-          onSelect={openTerminal} onHistory={openHistory} onKeep={keepTerminal} />
-      )}
-
-      {scanError && <div className="error-banner">{scanError}</div>}
-      {flash && (
-        <div className="flash-banner">
-          <div>
-            {flash.text}
-            {flash.sub && <div className="notice-sub">{flash.sub}</div>}
-          </div>
-          <button className="btn btn-small" onClick={() => setFlash(null)}>
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {lineage && (
-        <WatchBanner
-          changes={watchChanges}
-          ready={watchReady}
-          error={watchError}
-          editorDirty={editing && editorDirty}
-          onRescan={rescanCurrent}
-          onDismiss={clearWatch}
-          notify={notify}
-          notifyError={notifyError}
-          notifySupported={notifySupported}
-          onEnableNotifications={enableNotifications}
-          onDisableNotifications={disableNotifications}
-          mute={watchMute}
-        />
-      )}
-
-      {['explorer', 'flat', 'user'].includes(mode) && <ToolSelector tool={settingsTool} onChange={switchSettingsTool} />}
-      {mode === 'sessions' ? (
-        <div className="panes single">
-          <SessionsView key={lineage?.projectDir || 'none'} projectDir={lineage?.projectDir || null}
-            scanId={lineage?.scanId || null} terminal={activeTerminal}
-            onOpenTerminal={openTerminal} onShowHistory={() => selectTerminal(null)} terminals={terminals} onTerminalUpdate={updateTerminal} />
-        </div>
-      ) : mode === 'castle' && lineage ? (
-        // Keyed on the project, not the scan (#159): a rescan (the watch bar,
-        // a create, a delete) gives a new scan id, and the castle reconnects
-        // under it instead of starting over.
-        <div className="panes single">
-          <CastleView key={pathKey(lineage.projectDir)} scanId={lineage.scanId} projectDir={lineage.projectDir}
-            onOpenTerminal={openTerminal} terminals={terminals} />
-        </div>
-      ) : mode === 'snapshots' && lineage ? (
-        // Full width, as Sessions is (#143; owner decision 2026-09-28): the
-        // tree is not used while comparing, and beside it every path wrapped
-        // at 1000 px. Explorer brings it back.
-        <div className="panes single">
-          <div className="pane-right">
-            <SnapshotPanel scanId={lineage.scanId} onRestored={onRestored} />
-          </div>
-        </div>
-      ) : mode === 'user' ? (
-        <div className="panes single"><ToolSettings key={settingsTool} tool={settingsTool} explorer={settingsTool === 'codex'}
-          navigation={codexNavigation[navigationKey]} onNavigate={rememberCodexNavigation}
-          claudeFile={claudeUserFile} onClaudeFile={setClaudeUserFile} /></div>
-      ) : settingsTool === 'codex' ? (
-        <div className="panes single">
-          {lineage ? <ToolSettings key={lineage.scanId} tool="codex" scanId={lineage.scanId} projectDir={lineage.projectDir} explorer={mode === 'explorer'}
-            navigation={codexNavigation[navigationKey]} onNavigate={rememberCodexNavigation} />
-            : <div className="empty-state">Enter a project directory and press Scan.</div>}
-        </div>
-      ) : (
-      <div className="panes">
-        <div className="pane-left">
-          {lineage ? (
-            <LineageTree
-              lineage={lineage}
-              selectedPath={selected}
-              onSelect={onSelect}
-              overlay={overlay}
-              namePattern={policy?.create?.namePattern}
-              onCreate={policy?.create ? onCreate : null}
-            />
-          ) : (
-            <div className="empty-state">
-              {scanning ? 'Scanning…' : 'Enter a project directory and press Scan.'}
-            </div>
-          )}
-        </div>
-
-        <div className="pane-right">
-          {mode === 'flat' && lineage ? (
-            <FlattenView scanId={lineage.scanId} />
-          ) : editing && file && !file.error ? (
-            <div className="editor-view">
-              <div className="viewer-head">
-                <div className="viewer-path">{file.path}</div>
-                <div className="viewer-meta">
-                  <span>editing</span>
-                  <span>{file.category}</span>
-                </div>
-              </div>
-              <div className="viewer-body">
-                <FileEditor
-                  file={file}
-                  scanId={lineage.scanId}
-                  onSaved={onFileSaved}
-                  onDirtyChange={setEditorDirty}
-                  onCancel={() => setEditing(false)}
-                />
-              </div>
-            </div>
-          ) : file || fileLoading ? (
-            <FileViewer
-              file={file}
-              loading={fileLoading}
-              editableCategories={policy?.editableCategories}
-              onEdit={file && !file.error ? () => setEditing(true) : null}
-              onDelete={onDelete}
-            />
-          ) : (
-            <div className="empty-state">
-              <p>
-                Select a file on the left to read or edit it, switch to <strong>Flattened</strong>{' '}
-                to see the whole chain concatenated in precedence order, or open{' '}
-                <strong>Snapshots</strong> to back up and restore.
-              </p>
-              <p>
-                Levels are numbered <code>00</code> (weakest, managed settings) downward to the
-                project directory (strongest). Levels where nothing was found are still listed and
-                grayed out, and each one can be expanded to show exactly which paths were probed and
-                came back empty.
-              </p>
-              <p>
-                Editing writes to the real file, so every save takes a snapshot first and lands
-                atomically. Credential files are excluded from the scan entirely and can be neither
-                opened nor written. Claude Code loads memory and settings at session start, so a
-                session already running will not see a change until it restarts.
-              </p>
-            </div>
-          )}
-        </div>
+  return <div className="app">
+    <header className="header app-toolbar">
+      <div className="brand">Layer<span>Cake</span></div>
+      <button className="btn btn-primary" disabled={!ready} onClick={() => setOpening(true)}>+ Open project</button>
+      <div className="app-toolbar-spacer" />
+      <button className={`btn${allSessions ? ' active' : ''}`} onClick={() => setAllSessions((v) => !v)} aria-expanded={allSessions}>All sessions ({running.length})</button>
+      <button className={`btn${globalView === 'user' ? ' active' : ''}`} onClick={() => {
+        if (canLeave()) { setGlobalView((v) => v ? null : 'user'); setAllSessions(false); }
+      }}>User Settings</button>
+    </header>
+    <ProjectTabs projects={projects} activeId={globalView ? null : activeId} terminals={running}
+      onSelect={activate} onClose={requestClose} closingDisabled={Boolean(launching || pendingLaunches.size)} />
+    {error && <div className="error-banner" role="alert">{error} <button className="btn btn-small" onClick={() => setError(null)}>Dismiss</button></div>}
+    {allSessions && <section className="all-sessions" aria-label="All running sessions">
+      {!running.length && <p className="muted">No sessions running. Open a project and choose New session.</p>}
+      {[...new Set(running.map((t) => projectKey(t.cwd)))].map((id) => {
+        const items = running.filter((t) => projectKey(t.cwd) === id);
+        return <section key={id}><h3>{projectName(items[0].cwd)} <code>{items[0].cwd}</code></h3>
+          {items.map((t) => <button className="btn" key={t.id} onClick={() => openTerminal(t.id)}>
+            {terminalTitle(t)} · {toolLabel(t.tool)} · {t.activity?.inferred ? 'Likely waiting' : ({ waiting: 'Waiting for you', working: 'Working', idle: 'Idle' }[t.activity?.state] || 'Not reporting')}
+          </button>)}
+        </section>;
+      })}
+    </section>}
+    {globalView === 'user' && <section className="project-workspace" aria-label="User Settings">
+      <div className="project-notice">User settings are shared across projects. Project and managed settings can override these defaults.</div>
+      <SessionNaming />
+      <ToolUpdates />
+      <ToolSelector tool={userTool} onChange={setUserTool} />
+      <div className="panes single"><ToolSettings key={userTool} tool={userTool} explorer={userTool === 'codex'}
+        navigation={userNavigation} onNavigate={setUserNavigation} claudeFile={userFile} onClaudeFile={setUserFile} /></div>
+    </section>}
+    {!projects.length && !globalView && <div className="empty-state project-welcome">
+      <h1>One workspace for each project</h1><p>Open a folder to inspect its configuration and run Claude Code or Codex sessions.</p>
+      <p>Keep several projects open and switch between them while their sessions continue running.</p>
+      <button className="btn btn-primary" disabled={!ready} onClick={() => setOpening(true)}>Open project</button>
+    </div>}
+    {projects.map((project) => <ProjectWorkspace key={project.id} project={project}
+      active={!globalView && activeId === project.id} terminals={terminals} terminalRules={terminalRules}
+      updateTerminal={updateTerminal} register={register} onNavigate={onNavigate} onOpenTerminal={openTerminal}
+      terminalRequest={terminalRequest?.projectId === project.id ? terminalRequest : null}
+      onResumeProject={resumeProject} onLaunchState={launchState} onConfigChanged={configChanged} configRevision={configRevisions[project.id] || 0} />)}
+    {opening && <OpenProjectDialog recent={recent} onOpen={openProject} onClose={() => setOpening(false)} />}
+    {closing && <div className="modal-backdrop"><section className="project-dialog" role="dialog" aria-modal="true" aria-labelledby="close-project-title" onKeyDown={(event) => {
+      if (event.key === 'Escape' && !closeBusy) setClosing(null);
+      if (event.key === 'Tab') {
+        const buttons = [...event.currentTarget.querySelectorAll('button:not(:disabled)')];
+        if (event.shiftKey && event.target === buttons[0]) { event.preventDefault(); buttons.at(-1)?.focus(); }
+        if (!event.shiftKey && event.target === buttons.at(-1)) { event.preventDefault(); buttons[0]?.focus(); }
+      }
+    }}>
+      <h2 id="close-project-title">Close {projectName(projects.find((p) => p.id === closing)?.dir)}?</h2>
+      <p>This project has running sessions. Ending them stops work in progress. Moving them to Windows Terminal ends the embedded processes and resumes their saved chats; a step or prompt in progress is lost.</p>
+      <div className="terminal-actions">
+        <button autoFocus className="btn" disabled={closeBusy} onClick={() => setClosing(null)}>Keep project open</button>
+        <button className="btn" disabled={closeBusy} onClick={() => closeProject('close')}>End sessions and close</button>
+        <button className="btn" disabled={closeBusy} onClick={() => closeProject('handoff')}>Move sessions to Windows Terminal and close</button>
       </div>
-      )}
-    </div>
-  );
+      {error && <p className="err-item" role="alert">{error}</p>}
+    </section></div>}
+  </div>;
 }

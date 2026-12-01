@@ -3,7 +3,9 @@
  *   cards/<sessionId>.json      summary card per session, so a session stays
  *                               browsable after Claude Code cleans up its transcript
  *   summaries/<sessionId>.json  AI summaries, made once on request
- *   usage-ledger.json           every AI summary LayerCake ran, with its usage
+ *   usage-ledger.json           every model run LayerCake made (AI summaries and
+ *                               automatic session names), with its usage
+ *   terminal-labels/<tool>/<sessionId>.json  one chat's saved name (names.js)
  *
  * Writes go through snapshot.js's atomicWrite, so no mutating fs call appears
  * here: this module is policy (what may be written, and where), the same shape
@@ -114,11 +116,21 @@ export async function readLedger() {
 }
 
 /**
- * Replaces the entry with this id, or appends it if it is gone. A summary run
- * writes a "running" entry before it starts and replaces it when it ends, so
- * a run cut off by a shutdown leaves a trace instead of nothing (#3).
+ * Replaces the entry with this id, or appends it if it is gone. A model run (an
+ * AI summary or a session name) writes a "running" entry before it starts and
+ * replaces it when it ends, so a run cut off by a shutdown leaves a trace
+ * instead of nothing (#3). One change at a time: two writers reading the same
+ * ledger would lose one entry, and automatic naming counts its daily allowance
+ * from these (#221).
  */
-export async function putLedgerEntry(entry) {
+let ledgerQueue = Promise.resolve();
+export function putLedgerEntry(entry) {
+  const run = ledgerQueue.then(() => replaceLedgerEntry(entry));
+  ledgerQueue = run.catch(() => {});
+  return run;
+}
+
+async function replaceLedgerEntry(entry) {
   const entries = await readLedger();
   const i = entries.findIndex((e) => e && e.id === entry.id);
   if (i === -1) entries.push(entry);
@@ -195,17 +207,26 @@ export async function installTerminalRuntime(version, files) {
   return folder;
 }
 
-export async function readTerminalLabel(tool, id) {
+/**
+ * One chat's saved name, terminal-labels/<tool>/<sessionId>.json (the shape and
+ * rules are names.js's). `value` is null when there is none; `error` names why
+ * a record that may exist could not be read, so a writer can leave it alone.
+ */
+export async function readNameFile(tool, id) {
   checkId(id);
   if (tool !== 'claude' && tool !== 'codex') throw new Error('Unknown tool');
-  const label = (await readJson(target('terminal-labels', tool, `${id}.json`)))?.title;
-  return typeof label === 'string' && label.trim() && label.length <= 80 && !/[\x00-\x1f\x7f]/.test(label) ? label : null;
+  const result = await readForDisplay(target('terminal-labels', tool, `${id}.json`));
+  if (result.error?.code === 'ENOENT') return { value: null, error: null };
+  if (result.error || result.truncated || result.parsed == null) {
+    return { value: null, error: result.error?.code || (result.truncated ? 'too large' : 'unparseable') };
+  }
+  return { value: result.parsed, error: null };
 }
 
-export function writeTerminalLabel(tool, id, title) {
+export function writeNameFile(tool, id, record) {
   checkId(id);
   if (tool !== 'claude' && tool !== 'codex') throw new Error('Unknown tool');
-  return atomicWrite(target('terminal-labels', tool, `${id}.json`), JSON.stringify({ title }));
+  return atomicWrite(target('terminal-labels', tool, `${id}.json`), JSON.stringify(record));
 }
 
 /**
@@ -249,18 +270,50 @@ export async function readRunRecord() {
  * The page's preferences (#198): the last and recent folders, muted files and
  * the notification choice. They lived in the browser's storage, which belongs
  * to the page's origin, and every run is a new origin now (a new port), so they
- * are kept here instead. The server stores them, and acts on one only (askOnClose, #205): a mute
+ * are kept here instead. The server uses askOnClose (#205), the opt-in CLI
+ * update choices (#225) and the opt-in automatic naming choices (#221); a mute
  * still filters nothing it sends (#13). Each field is checked; anything else
  * is dropped.
  */
 const PREF_TEXT = 4096;
 const textPref = (v) => (typeof v === 'string' && v.length <= PREF_TEXT ? v : undefined);
+function cleanNavigation(input) {
+  const value = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const out = {};
+  if (['explorer', 'flat', 'snapshots', 'sessions', 'castle'].includes(value.mode)) out.mode = value.mode;
+  if (['claude', 'codex'].includes(value.tool)) out.tool = value.tool;
+  for (const key of ['selectedFile', 'lastTerminal']) {
+    if (value[key] === null || textPref(value[key]) !== undefined) out[key] = value[key];
+  }
+  const sessions = value.sessions;
+  if (sessions && typeof sessions === 'object' && !Array.isArray(sessions)) {
+    out.sessions = {};
+    if (['all', 'project'].includes(sessions.scope)) out.sessions.scope = sessions.scope;
+    if (['all', 'claude', 'codex'].includes(sessions.filter)) out.sessions.filter = sessions.filter;
+    const selected = sessions.selected;
+    if (selected && ['session', 'codex', 'expired', 'promptOnly', 'terminal'].includes(selected.kind) && textPref(selected.id) !== undefined) {
+      out.sessions.selected = { kind: selected.kind, id: selected.id };
+    }
+  }
+  return out;
+}
 function cleanPrefs(input) {
   const p = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
   const out = {};
   if (p.lastDir === null) out.lastDir = null;
   else if (textPref(p.lastDir) !== undefined) out.lastDir = p.lastDir;
   if (Array.isArray(p.recent)) out.recent = p.recent.filter((d) => textPref(d) !== undefined).slice(0, 12);
+  if (p.activeProject === null || textPref(p.activeProject) !== undefined) out.activeProject = p.activeProject;
+  if (Array.isArray(p.openProjects)) {
+    const seen = new Set();
+    out.openProjects = p.openProjects.filter((value) => {
+      if (!value || typeof value !== 'object' || !textPref(value.dir)?.trim() || !path.isAbsolute(value.dir)) return false;
+      const key = process.platform === 'win32' ? path.resolve(value.dir).toLowerCase() : path.resolve(value.dir);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).slice(0, 32).map((value) => ({ dir: path.resolve(value.dir), navigation: cleanNavigation(value.navigation) }));
+  }
   if (p.muted && typeof p.muted === 'object' && !Array.isArray(p.muted)) {
     out.muted = Object.fromEntries(
       Object.entries(p.muted)
@@ -269,7 +322,10 @@ function cleanPrefs(input) {
     );
   }
   if (typeof p.notify === 'boolean') out.notify = p.notify;
-  // The one preference the server reads itself (#205): whether the closing
+  for (const key of ['autoUpdateClaude', 'autoUpdateCodex', 'autoName', 'autoNameCodex']) {
+    if (typeof p[key] === 'boolean') out[key] = p[key];
+  }
+  // Whether the closing
   // executable asks which embedded sessions to keep. Unset means ask.
   if (typeof p.askOnClose === 'boolean') out.askOnClose = p.askOnClose;
   return out;

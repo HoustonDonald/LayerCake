@@ -154,6 +154,9 @@ try {
     LAYERCAKE_POLICY_KEYS: JSON.stringify({ hklm: 'HKCU\\Software\\LayerCakeSmokeTerminal-HKLM', hkcu: 'HKCU\\Software\\LayerCakeSmokeTerminal-HKCU' }),
     LAYERCAKE_INGEST_PORT: String(await fixturePort()), LAYERCAKE_FIXTURE_PROJECT: project,
     LAYERCAKE_FIXTURE_RUNS: runs,
+    // A launcher may disable colors for its own piped output (#216). The
+    // interactive child must still detect colors inside its real ConPTY.
+    NO_COLOR: '1',
     // From source the hand-off is a dry run; the executable's own close makes the real launch (below).
     ...(exe ? {} : { LAYERCAKE_LAUNCH_DRY_RUN: '1' }),
   });
@@ -204,10 +207,21 @@ try {
   await typed(first, aLease, 'first-only\r');
   await typed(second, bLease, 'second-only\r');
   const output = (s) => s.events.filter((e) => e.name === 'output').map((e) => e.payload.data).join('');
+  for (const [terminal, lease, connected] of [[first, aLease, a], [codex, cLease, c]]) {
+    await typed(terminal, lease, 'fixture-colors\r');
+    await until(() => output(connected).includes('FIXTURE COLORS END'), `${terminal.tool} text colors`);
+    const colors = output(connected);
+    assert.match(colors, /FIXTURE COLOR DEPTH 24 NO_COLOR absent/, `${terminal.tool} detects truecolor despite the launcher's NO_COLOR`);
+    for (const code of [34, 36, 35, 33, 32, 31]) assert.ok(colors.includes(`\x1b[${code}m`), `${terminal.tool} preserves text color ${code}`);
+    assert.ok(colors.includes('\x1b[38;5;141m'), `${terminal.tool} preserves 256-color output`);
+    assert.ok(colors.includes('\x1b[38;2;95;175;255m'), `${terminal.tool} preserves RGB output`);
+  }
   await until(() => output(a).includes('[first-only]') && output(b).includes('[second-only]'), 'isolated input');
   assert.ok(!output(a).includes('[second-only]') && !output(b).includes('[first-only]'));
   const again = await stream(`/api/terminals/${first.id}/stream`);
-  assert.ok((await again.wait('ready')).data.includes('[first-only]'));
+  const replay = (await again.wait('ready')).data;
+  assert.ok(replay.includes('[first-only]'));
+  assert.ok(replay.includes('\x1b[38;2;95;175;255m'), 'reconnecting preserves RGB output');
   await a.wait('replaced');
   await call(`/api/terminals/${first.id}/input`, { controller: aLease.controller, data: 'old controller' }, 409);
   await call(`/api/terminals/${codex.id}/rename`, { title: 'Codex task' });

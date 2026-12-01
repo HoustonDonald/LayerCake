@@ -29,7 +29,7 @@ const DIFF_TIMEOUT_MS = 500;
 
 const lineCount = (text) => (text ? text.split('\n').length - (text.endsWith('\n') ? 1 : 0) : 0);
 
-export default function DiffView({ before, after }) {
+export default function DiffView({ before, after, beforeLabel = 'saved version', afterLabel = 'current version' }) {
   const hunks = useMemo(
     () => structuredPatch('', '', before, after, '', '', { context: 3, timeout: DIFF_TIMEOUT_MS })?.hunks ?? null,
     [before, after]
@@ -39,8 +39,7 @@ export default function DiffView({ before, after }) {
     return (
       <div className="notice info">
         Too different to show line by line: the comparison stopped after {DIFF_TIMEOUT_MS / 1000} s. The file has{' '}
-        {lineCount(before)} lines now and {lineCount(after)} in your edit. Save replaces all of it, after a snapshot of
-        what is there now.
+        {lineCount(before)} lines in the {beforeLabel} and {lineCount(after)} in the {afterLabel}.
       </div>
     );
   }

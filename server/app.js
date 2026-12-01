@@ -50,14 +50,17 @@ import {
   readSnapshotFile,
 } from './snapshot.js';
 import { MAX_FILE_BYTES, isSecret, describeError, writePolicy } from './safety.js';
-import { readPrefs, readTerminalLabel, updatePrefs } from './appdata.js';
+import { readPrefs, updatePrefs } from './appdata.js';
 import { hostGuard, keyProof, originGuard, portOf, requireToken } from './security.js';
-import { TERMINAL_STATES, registerSessionRoutes, resumableSession, terminalStates } from './session-routes.js';
+import { TERMINAL_STATES, attachableSession, nameTerminals, registerSessionRoutes, resumableSession, terminalStates } from './session-routes.js';
+import { createNaming } from './naming.js';
+import { registerNameRoutes } from './name-routes.js';
 import { closeCastleStreamsFor, registerCastleRoutes } from './castle-routes.js';
 import { codexActivity, listLaunches, registerIngestRoutes } from './ingest.js';
-import { launchClaude, launchExternal, prepareClaude } from './launch.js';
+import { attachClaude, launchClaude, launchExternal, prepareClaude } from './launch.js';
 import { codexConfig, codexResume, codexThreads, prepareCodex } from './codex.js';
-import { closeTerminals, endTerminal, findTerminal, listTerminals, registerTerminalRoutes, startTerminal } from './terminal.js';
+import { closeTerminals, endTerminal, findTerminal, listTerminals, registerTerminalRoutes, setProviderSource, startTerminal } from './terminal.js';
+import { createToolUpdates } from './tool-updates.js';
 
 /** How long a hand-off waits for the embedded process to exit before giving up (#205). */
 const HANDOFF_EXIT_MS = 5000;
@@ -158,6 +161,18 @@ export function createApp({ staticFiles, key, ingest = { port: null, error: 'not
   // (#64). In the background: a home on a slow share must not delay startup.
   resolveConfigHome().catch(() => {});
   const app = express();
+  const toolUpdates = createToolUpdates();
+  app.locals.toolUpdates = toolUpdates;
+  // Automatic session names (#221): off until chosen, and started by listen().
+  const showName = (tool, sessionId) => nameTerminals(listTerminals().filter((t) => t.tool === tool && t.sessionId === sessionId));
+  const naming = createNaming({
+    onNamed: (tool, sessionId) => { void showName(tool, sessionId).catch(() => {}); },
+    onCodexThread: (sessionId, source) => {
+      setProviderSource('codex', sessionId, source);
+      void showName('codex', sessionId).catch(() => {});
+    },
+  });
+  app.locals.naming = naming;
   // First, and on every route including the HTML: see hostGuard for why this
   // one, unlike the origin guard below, must not be scoped to /api.
   app.use(hostGuard());
@@ -171,10 +186,6 @@ export function createApp({ staticFiles, key, ingest = { port: null, error: 'not
     if (!req.get('service-worker')) return next();
     res.set('Clear-Site-Data', '"storage"').status(404).type('text').send('Not found.');
   });
-  // Must clear MAX_WRITE_BYTES with room for JSON escaping, or a write inside the
-  // documented 2 MB cap would be rejected by the body parser instead.
-  app.use(express.json({ limit: '8mb' }));
-
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -216,12 +227,19 @@ export function createApp({ staticFiles, key, ingest = { port: null, error: 'not
   });
   app.use('/api', originGuard());
   app.use('/api', requireToken(key));
+  // Bodies are parsed only after the guards above (#229): a caller without the
+  // page key is refused before up to 8 MB of its JSON is read and parsed. No
+  // route outside /api takes a body. The limit must clear MAX_WRITE_BYTES with
+  // room for JSON escaping, or a write inside the documented 2 MB cap would be
+  // rejected by the body parser instead.
+  app.use('/api', express.json({ limit: '8mb' }));
 
   /**
    * The page's preferences (#198): last and recent folders, mutes, the notify
    * choice. Kept in LayerCake's data folder because each run is a new origin
    * and the browser's storage starts empty; checked field by field in
-   * appdata.js. A mute filters nothing the server sends (#13); askOnClose alone is read by the server, when the executable closes (#205).
+   * appdata.js. A mute filters nothing the server sends (#13); askOnClose
+   * controls executable close (#205), and automatic CLI update choices control the scheduler (#225).
    */
   app.get('/api/prefs', async (req, res) => {
     try {
@@ -232,10 +250,26 @@ export function createApp({ staticFiles, key, ingest = { port: null, error: 'not
   });
   app.post('/api/prefs', async (req, res) => {
     try {
-      res.json(await updatePrefs(req.body));
+      const prefs = await updatePrefs(req.body);
+      // Waited for, so turning naming off has taken effect when this answers.
+      await naming.sync();
+      res.json(prefs);
+      void toolUpdates.sync().catch(() => {});
     } catch (err) {
       sendError(res, err);
     }
+  });
+
+  app.get('/api/naming', async (_req, res) => {
+    try { res.json(await naming.status()); } catch (err) { sendError(res, err); }
+  });
+  registerNameRoutes(app, { naming, showName });
+
+  app.get('/api/tool-updates', async (_req, res) => {
+    try { res.json(await toolUpdates.status()); } catch (err) { sendError(res, err); }
+  });
+  app.post('/api/tool-updates/:tool', async (req, res) => {
+    try { res.status(202).json(await toolUpdates.request(req.params.tool)); } catch (err) { sendError(res, err); }
   });
 
   /** The scan manifest, so the UI can show exactly what will be probed. */
@@ -301,6 +335,14 @@ export function createApp({ staticFiles, key, ingest = { port: null, error: 'not
     } catch (err) {
       res.status(500).json({ message: err.message, ...describeError(err) });
     }
+  });
+
+  // A project identity outlives the bounded scan cache. Switching workspaces
+  // checks this cheap lease before using its cached allowlist again.
+  app.get('/api/scan/:id', (req, res) => {
+    const entry = scans.get(req.params.id);
+    if (!entry) return res.status(404).json({ message: 'Unknown or expired scan. Re-scan the directory.', code: 'ESCANGONE' });
+    res.json({ scanId: req.params.id, projectDir: entry.lineage.projectDir });
   });
 
   app.get('/api/file', async (req, res) => {
@@ -715,7 +757,7 @@ export function createApp({ staticFiles, key, ingest = { port: null, error: 'not
    */
   let decide = null;
   const closeSessions = async () => Promise.all(listTerminals().filter((t) => t.running).map(async (t) => ({
-    id: t.id, tool: t.tool, title: t.title, sessionId: t.sessionId, cwd: t.cwd, branch: t.branch, color: t.color, keep: Boolean(t.keep),
+    id: t.id, tool: t.tool, name: t.name, sessionId: t.sessionId, cwd: t.cwd, branch: t.branch, color: t.color, keep: Boolean(t.keep),
     refusal: await keepRefusal(t).catch((err) => err.message),
   })));
   app.locals.closing = {
@@ -781,19 +823,23 @@ export function createApp({ staticFiles, key, ingest = { port: null, error: 'not
       const saved = resume ? await codexResume(resume, dir) : null;
       return launchExternal({ ...await prepareCodex({ dir, resume: saved?.sessionId }), dir, screen, tool });
     }
-    const title = resume ? await readTerminalLabel(tool, resume).catch(() => null) : null;
+    let providerSource = null;
     return startTerminal({
-      tool, cwd: dir, resume: resume?.toLowerCase(), title,
+      tool, cwd: dir, resume: resume?.toLowerCase(),
       prepare: async () => {
         if (tool === 'claude') {
           const id = resume ? await resumableSession(resume, dir) : null;
           return prepareClaude({ dir, port: ingest.port, resume: id });
         }
         const saved = resume ? await codexResume(resume, dir) : null;
+        if (saved) providerSource = { providerName: saved.providerName, prompt: saved.preview };
         return prepareCodex({ dir, port: ingest.port, resume: saved?.sessionId, report: report === true });
       },
+    }).then((terminal) => {
+      if (providerSource) setProviderSource(tool, terminal.sessionId, providerSource);
+      return terminal;
     });
-  }, { states: (list) => terminalStates(list, { codexActivity }), stateRules: TERMINAL_STATES });
+  }, { states: (list) => terminalStates(list, { codexActivity }), stateRules: TERMINAL_STATES, nameTerminals });
 
   // The Castle view (#159, #160), behind the same guards. Its project comes from
   // the scan store, never the request, as for /api/launch below.
@@ -827,6 +873,15 @@ export function createApp({ staticFiles, key, ingest = { port: null, error: 'not
     } catch (err) {
       return sendError(res, err);
     }
+  });
+
+  app.post('/api/session/:id/attach', async (req, res) => {
+    const scan = scans.get(String(req.body?.scanId || ''));
+    if (!scan) return res.status(404).json({ message: 'Unknown or expired scan. Re-scan first.', code: 'ESCANGONE' });
+    try {
+      const sessionId = await attachableSession(req.params.id, scan.lineage.projectDir);
+      res.json(await attachClaude({ dir: scan.lineage.projectDir, sessionId }));
+    } catch (err) { sendError(res, err); }
   });
 
   app.get('/api/launches', (req, res) => res.json({ launches: listLaunches() }));
@@ -908,8 +963,9 @@ export const INGEST_PORT =
 export function createIngestApp() {
   const app = express();
   app.use(hostGuard());
-  app.use(express.json({ limit: '8mb' }));
-  registerIngestRoutes(app);
+  // Handed to the route, which runs it only after the launch's secret matches
+  // (#229), so a caller without one never has its body parsed.
+  registerIngestRoutes(app, express.json({ limit: '8mb' }));
   app.use((req, res) => res.status(404).end());
   // A malformed or oversized body is still answered as every hook post is:
   // an empty 204 (#196), so a reporting failure never becomes output.
@@ -966,7 +1022,8 @@ export function retryIngest(state, port = INGEST_PORT, everyMs = 2000) {
 export function listen(app, port) {
   return new Promise((resolve, reject) => {
     const server = app.listen(port, HOST);
-    server.once('listening', () => resolve(server));
+    server.once('listening', () => { app.locals.toolUpdates?.start(); app.locals.naming?.start(); resolve(server); });
+    server.once('close', () => { void app.locals.toolUpdates?.stop(); void app.locals.naming?.stop(); });
     server.once('error', reject);
   });
 }

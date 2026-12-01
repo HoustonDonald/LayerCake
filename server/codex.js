@@ -3,14 +3,15 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import { readTerminalLabel } from './appdata.js';
 import { endLaunchSessions, registerLaunch, unregisterCodexLaunch } from './ingest.js';
+import { readName, resolveName } from './names.js';
 import { homeDir, isInsideDir, samePathKey } from './paths.js';
 import { WINDOWS_POWERSHELL, encodeCommand } from './powershell.js';
 import { readForDisplay } from './readfile.js';
 import { timedFsCall } from './sharegate.js';
 import { resolveAgentCommand } from './summaries.js';
 import { listTerminals } from './terminal.js';
+import { acquireToolUse } from './tool-use.js';
 
 const ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const MAX_REPLY = 8 * 1024 * 1024;
@@ -62,6 +63,7 @@ async function desktopCommand() {
  */
 async function withCodex(work) {
   if (runningReads >= 4) throw error('Codex is busy reading settings or history. Try again shortly.', 429, 'ECODEXBUSY');
+  const releaseTool = acquireToolUse('codex');
   runningReads += 1;
   const previous = readQueue;
   let release;
@@ -133,6 +135,7 @@ async function withCodex(work) {
     } finally {
       runningReads -= 1;
       release();
+      releaseTool();
     }
   }
 }
@@ -247,12 +250,65 @@ export async function codexConfig(cwd, gitRoot) {
   };
 }
 
+/** Chats Codex has told this run about: the allowlist for naming a saved one. */
+const seenThreads = new Set();
+export function knownCodexSession(sessionId) {
+  return seenThreads.has(sessionId);
+}
+
 async function threadView(t) {
   if (!ID.test(t?.id || '') || !localPath(t.cwd)) return null;
   const sessionId = t.id.toLowerCase();
+  seenThreads.add(sessionId);
+  const providerName = text(t.name, 120);
+  const preview = text(t.preview, 200);
+  const name = resolveName('codex', await readName('codex', sessionId), { providerName, prompt: preview });
   return {
-    sessionId, tool: 'codex', cwd: t.cwd, title: await readTerminalLabel('codex', sessionId).catch(() => null) || text(t.name, 120),
-    preview: text(t.preview, 200), branch: text(t.gitInfo?.branch, 120), updatedAt: t.updatedAt,
+    sessionId, tool: 'codex', cwd: t.cwd, title: name.title, name, providerName,
+    preview, branch: text(t.gitInfo?.branch, 120), updatedAt: t.updatedAt,
+  };
+}
+
+/** The newest turns of a thread that naming reads, and the longest text kept from any one message. */
+const NAMING_TURNS = 8;
+const MESSAGE_CHARS = 20_000;
+
+/**
+ * One turn of the summary view, reduced to what a person typed and what Codex
+ * answered. Text parts that start with "<" are context Codex adds to the user's
+ * side (instructions, environment), not something the user said, and are
+ * dropped. Tool calls, command output and reasoning are never read from here.
+ */
+function conversationTurn(turn) {
+  const items = Array.isArray(turn?.items) ? turn.items : [];
+  const join = (parts) => parts.filter(Boolean).join('\n').slice(0, MESSAGE_CHARS);
+  return {
+    key: text(turn?.id, 100),
+    status: text(turn?.status, 20),
+    prompt: join(items.filter((i) => i?.type === 'userMessage')
+      .flatMap((i) => (Array.isArray(i.content) ? i.content : []))
+      .map((part) => (part?.type === 'text' && typeof part.text === 'string' && !part.text.trimStart().startsWith('<') ? part.text : ''))),
+    reply: join(items.filter((i) => i?.type === 'agentMessage').map((i) => (typeof i.text === 'string' ? i.text : ''))),
+  };
+}
+
+/**
+ * A thread's name, preview and newest turns, oldest first, for session naming
+ * (#221). Bounded: the App Server is asked for a few turns in its "summary"
+ * view, not the whole thread, whose full items carry command output. A local
+ * read through the installed Codex; no model is involved.
+ */
+export async function codexConversation(sessionId) {
+  if (!ID.test(String(sessionId || ''))) throw error('Not a Codex session id.', 400, 'EBADSESSION');
+  const [read, page] = await withCodex(async (call) => [
+    await call('thread/read', { threadId: sessionId }),
+    await call('thread/turns/list', { threadId: sessionId, limit: NAMING_TURNS, sortDirection: 'desc', itemsView: 'summary' }),
+  ]);
+  const thread = object(read?.thread);
+  return {
+    name: text(thread.name, 120),
+    preview: text(thread.preview, MESSAGE_CHARS),
+    turns: (Array.isArray(page?.data) ? page.data : []).map(conversationTurn).filter((t) => t.key).reverse(),
   };
 }
 
@@ -280,7 +336,7 @@ export async function codexResume(sessionId, cwd) {
 
 const CODEX_HOOKS = ['SessionStart', 'SessionEnd', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'SubagentStart', 'SubagentStop', 'PreCompact', 'PostCompact', 'Stop', 'Interrupt'];
 
-export async function prepareCodex({ port, dir, resume, report }) {
+async function prepareCodexPlan({ port, dir, resume, report }) {
   await readQueue;
   const program = await command();
   // Sessions own their launch environment. The desktop-bundled CLI
@@ -306,4 +362,9 @@ export async function prepareCodex({ port, dir, resume, report }) {
   return { program, sessionId: resume, launchId, reportsActivity: true, dispose: () => unregisterCodexLaunch(launchId),
     ended: () => endLaunchSessions(launchId, 'terminal closed'),
     env: { LAYERCAKE_CODEX_REPORT: `http://127.0.0.1:${port}/ingest/${launchId}/${secret}/hook` } };
+}
+
+export async function prepareCodex(options) {
+  const release = acquireToolUse('codex');
+  try { return await prepareCodexPlan(options); } finally { release(); }
 }
