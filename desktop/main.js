@@ -25,12 +25,13 @@
  *     profile instead (profileInUse in window.js) and stop when it lets go.
  */
 
-/* global __LAYERCAKE_ASSETS__ */
+/* global __LAYERCAKE_ASSETS__, __LAYERCAKE_BUILD__ */
 
 import { getAsset, isSea } from 'node:sea';
 
-// The one server module imported statically: it imports nothing of the
-// server's and does nothing at load, so it cannot throw before the handler.
+// The only server modules imported statically: they import nothing and do
+// nothing at load, so they cannot throw before the handler.
+import { cleanBuild, describeBuild, sameBuild } from '../server/build.js';
 import { psQuote } from '../server/powershell.js';
 
 import { trackInflight } from './inflight.js';
@@ -108,6 +109,9 @@ function embeddedClient() {
   for (const key of __LAYERCAKE_ASSETS__) files.set(key, Buffer.from(getAsset(key)));
   return files;
 }
+
+/** Which LayerCake this exe is, stamped by build.mjs (server/build.js, #236). */
+const BUILD = cleanBuild(__LAYERCAKE_BUILD__);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -271,6 +275,21 @@ async function serveUntilWindowsClose(server, inflight, appWindow, ingest, close
   process.exit(0);
 }
 
+/**
+ * This launch opened its window on a running LayerCake of another build (#236).
+ * Only one LayerCake runs at a time, so the one just started did not, and
+ * without this the user believed an update had taken when it had not.
+ */
+function otherBuildRunning(running) {
+  return [
+    'A different LayerCake is already running',
+    `The window opened on the LayerCake that was already running: ${describeBuild(running)}.\n\n` +
+      `You started ${describeBuild(BUILD)}. Only one LayerCake runs at a time, so it did not start.\n\n` +
+      `To use the one you started: close every LayerCake window, wait until LayerCake.exe is no longer ` +
+      `listed in Task Manager, then start it again.`,
+  ];
+}
+
 /** Something answers on the port and is not this user's LayerCake (#189, #190). */
 function portTaken(port) {
   return [
@@ -331,7 +350,12 @@ async function main() {
     // something else now. It is not ours to open, and we start our own below.
     if (who === 'ours') {
       appWindow = openAppWindow(appAddress(target, record.key));
-      if (!(await stopsAnsweringWithin(target, REATTACH_MS))) process.exit(0);
+      if (!(await stopsAnsweringWithin(target, REATTACH_MS))) {
+        // Said only once the attach has held: a server that went away in
+        // those seconds is replaced by this build below, and nothing is wrong.
+        if (!sameBuild(BUILD, record.build)) showError(...otherBuildRunning(record.build));
+        process.exit(0);
+      }
       // It went away: its last window had just closed. Start our own below
       // and open a window on it: the one just opened holds the old run's
       // address and key.
@@ -345,7 +369,7 @@ async function main() {
   // from a LayerCake still draining, the port frees within seconds: retried.
   const ingest = await listenIngest();
   retryIngest(ingest);
-  const app = createApp({ staticFiles: memoryStatic(embeddedClient()), key, ingest });
+  const app = createApp({ staticFiles: memoryStatic(embeddedClient()), key, ingest, build: BUILD });
   let server;
   try {
     server = await listen(app, fixed ?? 0);
@@ -358,6 +382,7 @@ async function main() {
         process.exit(1);
       }
       if (!appWindow) openWindow(appAddress(fixed, now.key));
+      if (!sameBuild(BUILD, now.build)) showError(...otherBuildRunning(now.build));
       process.exit(0);
     }
     showError(...listenFailure(err, fixed ?? 0));
@@ -365,7 +390,7 @@ async function main() {
   }
   const port = server.address().port;
   try {
-    await writeRunRecord({ port, key, pid: process.pid, startedAt: new Date().toISOString() });
+    await writeRunRecord({ port, key, pid: process.pid, startedAt: new Date().toISOString(), build: BUILD });
   } catch {
     // The window below still gets its key; only a second launch cannot find
     // this server, and starts one of its own.

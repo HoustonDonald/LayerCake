@@ -8,15 +8,19 @@
  * a failure to listen is reported (to a terminal).
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { HOST, INGEST_PORT, closeTerminals, createApp, diskStatic, listen, listenIngest, retryIngest } from './app.js';
 import { newRunKey, writeRunRecord } from './appdata.js';
+import { sourceBuild } from './build.js';
 import { homeDir, rootState, snapshotRoot } from './paths.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+// Which LayerCake this is (#236): the package version, run from source.
+const build = sourceBuild(() => fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
 // A fixed port only when asked for (--port N or PORT): otherwise Windows picks
 // a free one at bind time (port 0), a new one every run (#198), so every run is
 // a new browser origin and nothing a stranger planted under one origin (a
@@ -38,7 +42,7 @@ if (!ingest.port) {
   process.stderr.write(`\nReports from launched sessions: port ${INGEST_PORT ?? process.env.LAYERCAKE_INGEST_PORT} unavailable (${ingest.error}); Start Claude here is off until it frees.\n`);
   retryIngest(ingest);
 }
-const app = createApp({ staticFiles: diskStatic(PUBLIC_DIR), key, ingest });
+const app = createApp({ staticFiles: diskStatic(PUBLIC_DIR), key, ingest, build });
 
 let server;
 try {
@@ -68,7 +72,7 @@ process.once('SIGTERM', stop);
 // How a launch finds this server and checks it is its user's (#198). A data
 // folder that cannot hold it costs only that: the address below still works.
 try {
-  await writeRunRecord({ port: PORT, key, pid: process.pid, startedAt: new Date().toISOString() });
+  await writeRunRecord({ port: PORT, key, pid: process.pid, startedAt: new Date().toISOString(), build });
 } catch (err) {
   process.stderr.write(`\nRun record not written, so npm run app cannot find this server: ${err.message}\n`);
 }

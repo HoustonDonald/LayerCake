@@ -153,9 +153,10 @@ function registerScan(lineage) {
  * #189, #198), which every /api request must present. The port is not needed
  * here: a server may bind port 0, and the guards read the port each request
  * arrived on (portOf in security.js). `ingest` is the reporting listener's
- * state from listenIngest below (#200): launches need it.
+ * state from listenIngest below (#200): launches need it. `build` is which
+ * LayerCake this is (build.js, #236), served in the manifest.
  */
-export function createApp({ staticFiles, key, ingest = { port: null, error: 'not started' } }) {
+export function createApp({ staticFiles, key, ingest = { port: null, error: 'not started' }, build = null }) {
   if (!/^[0-9a-f]{64}$/.test(String(key || ''))) throw new Error('createApp needs the page key (newRunKey in appdata.js)');
   // Where Claude Code's home is, for the session routes before the first scan
   // (#64). In the background: a home on a slow share must not delay startup.
@@ -275,6 +276,8 @@ export function createApp({ staticFiles, key, ingest = { port: null, error: 'not
   /** The scan manifest, so the UI can show exactly what will be probed. */
   app.get('/api/manifest', (req, res) => {
     res.json({
+      // Which LayerCake is serving (build.js, #236), for the page to show.
+      app: build,
       platform: process.platform,
       home: homeDir(),
       // Claude Code's configuration home and where it came from (#7): the user

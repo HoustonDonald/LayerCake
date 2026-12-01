@@ -258,6 +258,9 @@ await esbuild({
   target: `node${process.versions.node.split('.')[0]}`,
   define: {
     __LAYERCAKE_ASSETS__: JSON.stringify(assets),
+    // Which LayerCake this exe is (server/build.js, #236). The time matters:
+    // two builds of one version differ, and a launch must tell them apart.
+    __LAYERCAKE_BUILD__: JSON.stringify({ version, builtAt: new Date().toISOString(), source: false }),
     __LAYERCAKE_PTY_FILES__: JSON.stringify(ptyFiles),
     __LAYERCAKE_PTY_VERSION__: JSON.stringify(ptyHash.digest('hex')),
   },

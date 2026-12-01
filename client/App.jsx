@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { getPrefs, getTerminalStates, listTerminals, savePrefs, scan, startTerminal, terminalAction } from './api.js';
+import { getManifest, getPrefs, getTerminalStates, listTerminals, savePrefs, scan, startTerminal, terminalAction } from './api.js';
 import ProjectWorkspace from './ProjectWorkspace.jsx';
 import ProjectTabs from './components/ProjectTabs.jsx';
 import OpenProjectDialog from './components/OpenProjectDialog.jsx';
@@ -28,6 +28,7 @@ export default function App() {
   const [navigationRevision, setNavigationRevision] = useState(0);
   const [configRevisions, setConfigRevisions] = useState({});
   const [userTool, setUserTool] = useState('claude');
+  const [build, setBuild] = useState(null);
   const [userNavigation, setUserNavigation] = useState(null);
   const [userFile, setUserFile] = useState(null);
   const projectsRef = useRef(projects);
@@ -56,6 +57,14 @@ export default function App() {
       setRecent(prefs.recent || []);
     }).catch((err) => alive && setError(`Could not restore projects: ${err.message}`))
       .finally(() => alive && setReady(true));
+    return () => { alive = false; };
+  }, []);
+
+  // Which LayerCake is serving this page (#236): a window can belong to an
+  // older one left running, and the header is where that shows.
+  useEffect(() => {
+    let alive = true;
+    getManifest().then((m) => alive && setBuild(m.app || null)).catch(() => {});
     return () => { alive = false; };
   }, []);
 
@@ -243,6 +252,10 @@ export default function App() {
   return <div className="app">
     <header className="header app-toolbar">
       <div className="brand">Layer<span>Cake</span></div>
+      {build && <span className="brand-version" title={build.source ? 'Run from source'
+        : build.builtAt ? `Built ${build.builtAt.slice(0, 16).replace('T', ' ')} UTC` : undefined}>
+        v{build.version} ({build.source ? 'source' : build.builtAt ? build.builtAt.slice(0, 10) : 'build date unknown'})
+      </span>}
       <button className="btn btn-primary" disabled={!ready} onClick={() => setOpening(true)}>+ Open project</button>
       <div className="app-toolbar-spacer" />
       <button className={`btn${allSessions ? ' active' : ''}`} onClick={() => setAllSessions((v) => !v)} aria-expanded={allSessions}>All sessions ({running.length})</button>

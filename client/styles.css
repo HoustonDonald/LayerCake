@@ -123,6 +123,12 @@ button {
   color: var(--accent);
 }
 
+.brand-version {
+  color: var(--text-faint);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .path-form {
   display: flex;
   gap: 8px;
