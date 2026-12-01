@@ -29,6 +29,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { projectSlug, samePathKey } from '../server/paths.js';
+import { cleanBuild, describeBuild, sameBuild } from '../server/build.js';
 import { buildClientIfStale } from './build-if-stale.js';
 import { makeSessionFixture, runLaunchChecks, runSessionChecks, runSummaryChecks, stopFixtureProcesses } from './smoke-sessions.mjs';
 import { runCreateChecks } from './smoke-create.mjs';
@@ -736,6 +737,25 @@ try {
     check(`${p.split('?')[0]} is a JSON 404, not the app page`, r.status === 404 && type.includes('json'), `${r.status} ${type}`);
   }
   const manifest = await manifestRes.json();
+  // #236: which LayerCake is serving, for the page's header and for a launch
+  // that attaches to it. From source it is the package version.
+  const pkgVersion = JSON.parse(await fs.readFile(path.join(ROOT, 'package.json'), 'utf8')).version;
+  check('the manifest and the run record say which LayerCake is serving: the package version, run from source (#236)',
+    manifest.app?.version === pkgVersion && manifest.app?.source === true
+      && runRecord.build?.version === pkgVersion && runRecord.build?.source === true,
+    JSON.stringify({ app: manifest.app, record: runRecord.build }));
+  {
+    // A launch warns unless the running build is the one it is. Two builds of
+    // one version differ by their time (the case that hid an update), and a
+    // record from before #236 has no build, which is never "the same".
+    const a = { version: '1.1.0', builtAt: '2026-11-30T19:27:11.000Z', source: false };
+    const b = { ...a, builtAt: '2026-11-19T12:43:33.000Z' };
+    const old = cleanBuild(undefined);
+    check('a launch tells builds apart: same build matches; same version built at another time, a source run, and a record with no build do not (#236)',
+      sameBuild(a, { ...a }) && !sameBuild(a, b) && !sameBuild(a, { ...a, source: true }) && old === null && !sameBuild(a, old)
+        && cleanBuild({ version: '<b>1</b>' }) === null && /does not report/.test(describeBuild(old)) && describeBuild(a) === '1.1.0, built 2026-11-30 19:27 UTC',
+      JSON.stringify({ old, desc: describeBuild(a) }));
+  }
   check(
     'manifest write policy is derived from the guards',
     manifest.write?.editableCategories?.includes('memory') &&

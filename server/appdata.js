@@ -20,6 +20,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+import { cleanBuild } from './build.js';
 import { appDataRoot, claudeTrees, isInsideDir } from './paths.js';
 import { readForDisplay } from './readfile.js';
 import { DIR_TIMEOUT_MS, withTimeout } from './safety.js';
@@ -242,12 +243,14 @@ export function newRunKey() {
 const KEY_RE = /^[0-9a-f]{64}$/;
 
 /**
- * The running server's record, { port, key, pid, startedAt }, written once it
+ * The running server's record, { port, key, pid, startedAt, build }, written once it
  * listens: how a launch finds this user's LayerCake, on a port Windows chose
  * (#198), and the key it must prove it holds before a window opens on it. In
  * LayerCake's data folder, which in its default place (%LOCALAPPDATA%) only
  * this user can read. A record left by a server that has gone is harmless: the
- * launch's challenge fails and it starts its own.
+ * launch's challenge fails and it starts its own. `build` (build.js) lets a
+ * launch that attaches say when the running LayerCake is not the one started
+ * (#236); a record from before it has none, and reads back as null.
  */
 export async function writeRunRecord(record) {
   await atomicWrite(target('server.json'), `${JSON.stringify(record)}\n`);
@@ -263,7 +266,7 @@ export async function readRunRecord() {
   }
   const { port, key, pid } = parsed || {};
   if (!Number.isInteger(port) || port < 1 || port > 65535 || !KEY_RE.test(String(key)) || !Number.isInteger(pid)) return null;
-  return { port, key, pid, startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : null };
+  return { port, key, pid, startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : null, build: cleanBuild(parsed.build) };
 }
 
 /**

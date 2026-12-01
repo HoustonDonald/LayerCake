@@ -1581,8 +1581,9 @@ that the castle sees.
   port when it starts, so each run is a new browser origin: whatever a stranger might once have left
   in the window's browser for one address (a cached script, a service worker, a stored key) never
   reaches the next run, and a key stolen from an old window is already dead. The server writes its
-  port, key and process id to `server.json` in your LayerCake data folder, which only you can read
-  in its default place; that is how a second launch finds the running one. The page's own
+  port, key, process id and build to `server.json` in your LayerCake data folder, which only you can
+  read in its default place; that is how a second launch finds the running one, and how it knows
+  when that one is a different build (#236). The page's own
   preferences (last and recent folders, muted files, the notify choice) are kept beside it in
   `prefs.json`, since a new address starts with empty browser storage.
 - **A launch opens its window only on your own LayerCake** (#189, #190, #197). The launch sends a
@@ -1742,6 +1743,17 @@ double-click while it is running, or at the same moment, opens another window on
 rather than starting a new one. A double-click just as the last window closes also works: the new
 launch notices the old server going away and takes over its port, and the new window's "can't reach
 this page" reloads itself onto it.
+
+**Only one LayerCake runs at a time, so starting a different build while one runs does not start
+it** (#236). Its window opens on the one already running, and a second window says so: "A different
+LayerCake is already running", naming both builds. To switch, close every LayerCake window, wait
+until `LayerCake.exe` is no longer listed in Task Manager, then start the new one. A copy over the
+running exe fails while it runs, for the same reason. The header shows which LayerCake the window
+belongs to, beside the name: its version and the date it was built (`source` for `npm start` and
+`npm run app`). An exe from before #236 reports no build, so a newer launch names it "an earlier
+LayerCake that does not report its version"; such an exe started while a newer one runs cannot warn
+at all. `npm run app` prints the same note in its console when it opens a running LayerCake that is
+not its own source tree.
 
 The build runs `vite build`, bundles the server into one script with esbuild, and embeds `public/` as
 assets. It then copies the `node.exe` that ran the build, gives the copy LayerCake's icon and version

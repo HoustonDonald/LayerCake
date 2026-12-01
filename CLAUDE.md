@@ -162,6 +162,7 @@ server/codex.js     read-only App Server stdio queries and fixed Codex CLI launc
 server/tool-updates.js optional installed CLI update commands, scheduling and result verification (#225)
 server/tool-use.js  provider-use coordination between updates and CLI operations (#225)
 server/powershell.js Windows PowerShell 5.1's path and the quoting for starting it; no imports, nothing at load
+server/build.js     which LayerCake this is (version, build time) and whether another is the same (#236); no imports
 server/ingest.js    /ingest/<launch>/<secret>/{statusline,hook} from launched sessions; state per session
 server/castle.js    the Castle (#159, #160): picks sessions, merges hook and transcript events, the fold, the state
 server/castlemap.js the Castle's rooms (castle.json v2, read only, else the built-in typed map), room types, the glob matcher, command rules, git/gh recognition
@@ -561,9 +562,11 @@ machine, so whatever the page carries, another user can read. **Each run has its
 port** (#198): `newRunKey` in appdata.js, and without `PORT` the server binds port 0, so Windows
 picks a free port; every run is a new browser origin, so nothing a stranger once planted under an
 origin (a cached script, a service worker, a stored key) reaches the next run, and a key a stranger
-could ever read is a dead one. The server writes `{ port, key, pid }` to `server.json` in
+could ever read is a dead one. The server writes `{ port, key, pid, build }` to `server.json` in
 LayerCake's data folder once it listens (`writeRunRecord`); that is how a launch finds the user's
-running LayerCake. The guards and the challenge read the port each request arrived on (`portOf` in
+running LayerCake. A launch that attaches to one of another build (`sameBuild` in build.js; the exe's
+build carries its build time, since two builds of one version differ) says so in a window once the
+attach has held, and the page's header shows the serving build from `/api/manifest` (#236). The guards and the challenge read the port each request arrived on (`portOf` in
 security.js), never a configured one. The launch that opens the window puts the key in the address's
 fragment (`appAddress` in desktop/window.js), which no request carries; the page keeps it in
 sessionStorage, for that tab, and strips the address; `npm start` and the Vite dev server print the

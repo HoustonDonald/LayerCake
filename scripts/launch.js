@@ -14,12 +14,14 @@
  */
 
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 import { appAddress, openWindow, probe, verifyServer } from '../desktop/window.js';
 import { readRunRecord } from '../server/appdata.js';
+import { describeBuild, sameBuild, sourceBuild } from '../server/build.js';
 import { buildClientIfStale } from './build-if-stale.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -121,6 +123,12 @@ if (target !== null && (await probe(target))) {
   if (who === 'ours') {
     process.stdout.write(`\nLayerCake is already running on port ${target}. Not starting a second server.\n`);
     process.stdout.write(`Opening the running instance in ${openWindow(appAddress(target, running.key)).description}.\n\n`);
+    // Which LayerCake that is, when it is not this tree's (#236): an exe left
+    // running answers here, and its window is not this source.
+    const here = sourceBuild(() => fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    if (!sameBuild(here, running.build)) {
+      process.stdout.write(`  It is ${describeBuild(running.build)}, not this tree (${describeBuild(here)}).\n\n`);
+    }
     process.stdout.write(
       `  To restart it instead, stop the other one first:\n` +
         `    Stop-Process -Id ${running.pid} -Force\n\n`
