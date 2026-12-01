@@ -329,9 +329,25 @@ export function errorPageUrl(title, detail) {
     `<title>LayerCake: ${escapeHtml(title)}</title>` +
     '<body style="font:14px/1.5 system-ui,sans-serif;margin:24px;max-width:60em">' +
     `<h2 style="margin-top:0">${escapeHtml(title)}</h2>` +
-    `<pre style="white-space:pre-wrap;background:#f4f4f4;padding:12px">${escapeHtml(body)}</pre>`;
+    `<pre style="white-space:pre-wrap;background:#f4f4f4;padding:12px">${escapeHtml(body)}</pre>` +
+    // Our own two numbers, never outside text: see ERROR_WINDOW_SIZE.
+    `<script>resizeTo(${ERROR_WINDOW_SIZE.width},${ERROR_WINDOW_SIZE.height})</script>`;
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
+
+/**
+ * The error window's size (#239). Without one it opened at the browser's
+ * default, about 1265 by 1370 here, for a message of six lines. This fits the
+ * usual message; a long one, a stack trace, scrolls.
+ *
+ * Set twice, because each way covers a case the other misses (measured on
+ * Edge, #239). --window-size sizes the window from its first frame, but only
+ * when this launch starts the browser: an Edge already running on the profile
+ * takes the URL and ignores the flag, which is where the #236 warning opens,
+ * beside the app window. The page's own resizeTo works there, after the window
+ * has drawn once at the default size.
+ */
+const ERROR_WINDOW_SIZE = { width: 760, height: 520 };
 
 /**
  * Shows an error in an app window, for a process that has no console to print
@@ -345,7 +361,7 @@ export function errorPageUrl(title, detail) {
  */
 export function showError(title, detail) {
   try {
-    return openWindow(errorPageUrl(title, detail));
+    return openWindow(errorPageUrl(title, detail), { size: ERROR_WINDOW_SIZE });
   } catch {
     return null;
   }
