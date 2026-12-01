@@ -88,7 +88,7 @@ function listFiles(dir, prefix = '') {
  * both PE32 and PE32+: PE32+ drops BaseOfData (4 bytes) and widens ImageBase
  * by the same 4, so everything after them lines up.
  */
-function setGuiSubsystem(file) {
+async function setGuiSubsystem(file) {
   const buf = fs.readFileSync(file);
   if (buf.readUInt16LE(0) !== 0x5a4d) throw new Error(`${file}: no MZ header`);
   const pe = buf.readUInt32LE(0x3c);
@@ -100,7 +100,29 @@ function setGuiSubsystem(file) {
   const current = buf.readUInt16LE(field);
   if (current !== 3) throw new Error(`${file}: expected the console subsystem (3), found ${current}`);
   buf.writeUInt16LE(2, field);
-  fs.writeFileSync(file, buf);
+  await writeWhenFree(file, buf);
+}
+
+/**
+ * Writes a file another process may briefly hold open. On Windows something
+ * (most likely antivirus; not identified) opens the exe postject has just
+ * written, and an open for writing fails with EBUSY until it lets go: 3 builds
+ * of 3 failed here on 2026-11-30, and 1 of 2 earlier (#233). The open fails
+ * before anything is truncated, so a retry is safe. Gives up after 30 s and
+ * says how many tries it took when it needed more than one.
+ */
+async function writeWhenFree(file, buf, waitMs = 30_000) {
+  const until = Date.now() + waitMs;
+  for (let tries = 1; ; tries++) {
+    try {
+      fs.writeFileSync(file, buf);
+      if (tries > 1) process.stdout.write(`${path.basename(file)} was held by another process; written on try ${tries}\n`);
+      return;
+    } catch (err) {
+      if (!['EBUSY', 'EPERM', 'EACCES'].includes(err.code) || Date.now() > until) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
 }
 
 /**
@@ -289,7 +311,7 @@ const blob = fs.readFileSync(blobPath);
 await postject.inject(stagedExe, 'NODE_SEA_BLOB', blob, { sentinelFuse: SEA_FUSE });
 
 step('6/6 mark as a GUI program');
-setGuiSubsystem(stagedExe);
+await setGuiSubsystem(stagedExe);
 const iconCount = ResEdit.Data.IconFile.from(fs.readFileSync(iconPath)).icons.length;
 process.stdout.write(`checked: ${checkIdentity(stagedExe, iconCount, blob.length)}\n`);
 
