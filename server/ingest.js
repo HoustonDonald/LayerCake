@@ -52,6 +52,7 @@ import { samePathKey } from './paths.js';
 import { SESSION_ID_RE } from './sessions.js';
 import { bindTerminalSession } from './terminal.js';
 import { toolSummary, toolTargets, toolVerdict, writeTypeOf } from './transcript.js';
+import { formatClaudeHud, hudLayout, LEGACY_CLAUDE_HUD } from '../shared/hud.js';
 
 /** How often a launched session's status line re-runs, in seconds; launch.js puts it in the settings. */
 export const STATUS_REFRESH_S = 15;
@@ -251,6 +252,7 @@ function blank(record, restored) {
     dir: record.dir,
     sessionId: record.sessionId,
     provider: record.provider || 'claude',
+    hud: record.hud ? hudLayout('claude', record.hud) : null,
     createdAt: record.createdAt,
     sessions,
     // Restored from disk after a restart: what the hooks said before is gone.
@@ -364,18 +366,18 @@ function secretMatches(expected, supplied) {
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 /** The line Claude Code prints under its prompt for a launched session. */
-function statusText(s) {
-  const parts = ['LayerCake'];
-  const used = num(s.context_window?.used_percentage);
-  if (used !== null) parts.push(`ctx ${Math.round(used)}%`);
-  const cost = num(s.cost?.total_cost_usd);
-  if (cost !== null) parts.push(`$${cost.toFixed(2)}`);
-  const five = num(s.rate_limits?.five_hour?.used_percentage);
-  if (five !== null) parts.push(`5h ${Math.round(five)}%`);
-  const week = num(s.rate_limits?.seven_day?.used_percentage);
-  if (week !== null) parts.push(`7d ${Math.round(week)}%`);
-  if (s.prompt_cache && typeof s.prompt_cache.warm === 'boolean') parts.push(s.prompt_cache.warm ? 'cache warm' : 'cache cold');
-  return parts.join(' · ');
+function statusText(s, launch, req) {
+  const dimension = (header, psHeader, fallback) => {
+    for (const name of [header, psHeader]) {
+      const value = Number(req.get(name));
+      if (Number.isInteger(value) && value >= 1 && value <= 10000) return value;
+    }
+    return fallback;
+  };
+  return formatClaudeHud(s, launch.hud || LEGACY_CLAUDE_HUD, {
+    columns: dimension('X-LayerCake-Columns', 'X-LayerCake-PsColumns', 80),
+    lines: dimension('X-LayerCake-Lines', 'X-LayerCake-PsLines', 24),
+  }).text;
 }
 
 /** The subset of the status line JSON kept and shown: numbers and short strings only. */
@@ -601,6 +603,8 @@ function persist(l) {
     dir: l.dir,
     sessionId: l.sessionId,
     createdAt: l.createdAt,
+    provider: l.provider,
+    ...(l.hud ? { hud: l.hud } : {}),
     sessionIds: [...l.sessions.keys()],
     ended,
     since,
@@ -802,7 +806,7 @@ export function registerIngestRoutes(app, parseBody) {
         return res.status(204).end();
       }
       applyPost(l, kind, body, new Date().toISOString());
-      if (kind === 'statusline') return res.type('text').send(statusText(body));
+      if (kind === 'statusline') return res.type('text').send(statusText(body, l, req));
       // Empty on purpose: see the zero-token contract at the top of this file.
       return res.status(204).end();
     } catch {

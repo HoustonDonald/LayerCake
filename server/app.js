@@ -61,6 +61,7 @@ import { attachClaude, launchClaude, launchExternal, prepareClaude } from './lau
 import { codexConfig, codexResume, codexThreads, prepareCodex } from './codex.js';
 import { closeTerminals, endTerminal, findTerminal, listTerminals, registerTerminalRoutes, setProviderSource, startTerminal } from './terminal.js';
 import { createToolUpdates } from './tool-updates.js';
+import { openExternal } from './external.js';
 
 /** How long a hand-off waits for the embedded process to exit before giving up (#205). */
 const HANDOFF_EXIT_MS = 5000;
@@ -234,6 +235,11 @@ export function createApp({ staticFiles, key, ingest = { port: null, error: 'not
   // room for JSON escaping, or a write inside the documented 2 MB cap would be
   // rejected by the body parser instead.
   app.use('/api', express.json({ limit: '8mb' }));
+
+  app.post('/api/open-external', async (req, res) => {
+    try { res.json(await openExternal(req.body?.url)); }
+    catch (err) { sendError(res, err); }
+  });
 
   /**
    * The page's preferences (#198): last and recent folders, mutes, the notify

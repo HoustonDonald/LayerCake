@@ -192,8 +192,14 @@ try {
   await call('/api/terminals', { scanId: otherScan, tool: 'codex', resume: saved.sessionId }, 409);
 
   const start = (tool, scan = scanId, resume) => call('/api/terminals', { scanId: scan, tool, resume, report: true });
+  await call('/api/prefs', { hud: { codex: { fields: ['git-branch', 'reasoning'], rows: 1 } } });
   const [first, second, codex] = await Promise.all([start('claude'), start('claude'), start('codex', scanId, saved.sessionId)]);
   const thirdCheckout = await start('claude', otherScan);
+  const codexRun = await until(() => runWith('resume', saved.sessionId), 'Codex HUD launch arguments');
+  assert.ok(codexRun.argv.includes("tui.status_line=['git-branch','reasoning']"), 'saved HUD selection reaches the real Codex PTY process');
+  assert.ok(codexRun.argv.includes("tui.status_line_provider='default'"), 'native fields override an existing custom provider for this launch only');
+  await call('/api/prefs', { hud: { claude: { fields: ['version'], rows: 1 } } });
+  assert.deepEqual((await call('/api/prefs')).hud.codex.fields, ['git-branch', 'reasoning'], 'saving the other provider preserves Codex');
   assert.equal(new Set([first.id, second.id, codex.id]).size, 3);
   await call('/api/terminals', { scanId, tool: 'codex', resume: saved.sessionId }, 409);
   const a = await stream(`/api/terminals/${first.id}/stream`);
@@ -296,7 +302,7 @@ try {
   await typed(thirdCheckout, dLease, 'still-here\r');
   await until(() => output(d).includes('[still-here]'), 'a refused hand-off leaves its terminal running');
   const movedCodex = await call(`/api/terminals/${codex.id}/handoff`, {});
-  if (exe) await until(async () => (await runsOf()).find((r) => r.tool === 'codex' && r.argv[r.argv.indexOf('resume') + 1] === saved.sessionId && !r.argv.includes('-c')), 'the Codex chat to start again');
+  if (exe) await until(async () => (await runsOf()).find((r) => r.tool === 'codex' && r.pid !== codexRun.pid && r.argv[r.argv.indexOf('resume') + 1] === saved.sessionId && !r.argv.some((arg) => arg.startsWith('hooks.'))), 'the Codex chat to start again');
   else assert.deepEqual(movedCodex.argv.slice(movedCodex.argv.indexOf('resume'), movedCodex.argv.indexOf('resume') + 2), ['resume', saved.sessionId]);
   await c.wait('state', (state) => state.running === false);
   const codexAgain = await start('codex', scanId, saved.sessionId);

@@ -12,6 +12,8 @@ import { timedFsCall } from './sharegate.js';
 import { resolveAgentCommand } from './summaries.js';
 import { listTerminals } from './terminal.js';
 import { acquireToolUse } from './tool-use.js';
+import { readPrefs } from './appdata.js';
+import { hudLayout } from '../shared/hud.js';
 
 const ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const MAX_REPLY = 8 * 1024 * 1024;
@@ -343,6 +345,10 @@ async function prepareCodexPlan({ port, dir, resume, report }) {
   // also needs this when it has no separately installed daemon package.
   program.push('--no-daemon');
   if (resume) program.push('resume', resume);
+  const hud = hudLayout('codex', (await readPrefs()).hud?.codex);
+  // IDs come from the catalog and contain no quotes. TOML literal strings avoid
+  // embedded double quotes, which the external Windows launcher refuses.
+  program.push('-c', `tui.status_line=[${hud.fields.map((id) => `'${id}'`).join(',')}]`, '-c', "tui.status_line_provider='default'");
   if (!report) return { program, sessionId: resume };
   if (!port) throw error('Castle reporting is unavailable. Clear Share Codex activity to open the terminal.', 409, 'ENOINGEST');
   const launchId = randomBytes(8).toString('hex');

@@ -12,6 +12,8 @@ import ProviderIcon from './ProviderIcon.jsx';
  * The colours are the server's small index per terminal turned into a hue
  * here. They tell tabs apart; the dot's own colour is the state. Provider
  * symbols, labels and a warm/cool background distinguish Claude Code and Codex.
+ * The project's own colour (#245) frames the selected tab and the terminal; it
+ * comes from the workspace's --project in styles.css, not from here.
  */
 const TAB_COLORS = ['#b4540a', '#1f6feb', '#8250df', '#0a7f7a', '#bf3989', '#57741a', '#c93c37', '#4d5bd6'];
 const STATE_LABEL = { waiting: 'Waiting for you', working: 'Working', idle: 'Idle', unknown: 'Not reporting' };

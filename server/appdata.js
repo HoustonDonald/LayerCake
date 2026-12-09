@@ -25,6 +25,7 @@ import { appDataRoot, claudeTrees, isInsideDir } from './paths.js';
 import { readForDisplay } from './readfile.js';
 import { DIR_TIMEOUT_MS, withTimeout } from './safety.js';
 import { atomicWrite } from './snapshot.js';
+import { cleanHudLayout } from '../shared/hud.js';
 
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** Enough history to answer "what has LayerCake cost me"; old entries roll off. */
@@ -274,7 +275,7 @@ export async function readRunRecord() {
  * the notification choice. They lived in the browser's storage, which belongs
  * to the page's origin, and every run is a new origin now (a new port), so they
  * are kept here instead. The server uses askOnClose (#205), the opt-in CLI
- * update choices (#225) and the opt-in automatic naming choices (#221); a mute
+ * update choices (#225), HUD defaults (#242) and the opt-in automatic naming choices (#221); a mute
  * still filters nothing it sends (#13). Each field is checked; anything else
  * is dropped.
  */
@@ -303,6 +304,13 @@ function cleanNavigation(input) {
 function cleanPrefs(input) {
   const p = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
   const out = {};
+  if (p.hud && typeof p.hud === 'object' && !Array.isArray(p.hud)) {
+    out.hud = {};
+    for (const tool of ['claude', 'codex']) {
+      const layout = cleanHudLayout(tool, p.hud[tool]);
+      if (layout) out.hud[tool] = layout;
+    }
+  }
   if (p.lastDir === null) out.lastDir = null;
   else if (textPref(p.lastDir) !== undefined) out.lastDir = p.lastDir;
   if (Array.isArray(p.recent)) out.recent = p.recent.filter((d) => textPref(d) !== undefined).slice(0, 12);
@@ -343,7 +351,10 @@ export async function readPrefs() {
 let prefsQueue = Promise.resolve();
 export function updatePrefs(patch) {
   const run = prefsQueue.then(async () => {
-    const next = { ...(await readPrefs()), ...cleanPrefs(patch) };
+    const current = await readPrefs();
+    const cleaned = cleanPrefs(patch);
+    const next = { ...current, ...cleaned };
+    if (cleaned.hud) next.hud = { ...current.hud, ...cleaned.hud };
     await atomicWrite(target('prefs.json'), `${JSON.stringify(next, null, 2)}\n`);
     return next;
   });

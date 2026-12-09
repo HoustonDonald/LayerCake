@@ -1,7 +1,7 @@
 import React from 'react';
 import { projectKey, projectLabel } from '../projects.js';
 
-export default function ProjectTabs({ projects, activeId, terminals, onSelect, onClose, closingDisabled }) {
+export default function ProjectTabs({ projects, colors, activeId, terminals, onSelect, onClose, closingDisabled }) {
   const move = (event, index) => {
     let next;
     if (event.key === 'ArrowRight') next = (index + 1) % projects.length;
@@ -17,7 +17,7 @@ export default function ProjectTabs({ projects, activeId, terminals, onSelect, o
     {projects.map((p, index) => {
       const sessions = terminals.filter((t) => projectKey(t.cwd) === p.id);
       const waiting = sessions.filter((t) => t.activity?.state === 'waiting').length;
-      return <div key={p.id} className={`project-tab${p.id === activeId ? ' selected' : ''}`}>
+      return <div key={p.id} className={`project-tab${p.id === activeId ? ' selected' : ''}`} style={{ '--project': colors?.get(p.id) }}>
         <button role="tab" aria-selected={p.id === activeId} title={`${p.dir}\n${p.id !== activeId ? 'Configuration monitoring paused. Sessions keep running.' : 'Active project'}`}
           onKeyDown={(event) => move(event, index)} onClick={() => onSelect(p.id)}>
           <strong>{projectLabel(p.dir, projects)}</strong>

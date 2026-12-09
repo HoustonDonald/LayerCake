@@ -475,6 +475,19 @@ try {
   );
 
   check('API refuses a request with no token', (await fetch(`${BASE}/api/manifest`)).status === 403);
+  check('opening an external link requires the page key (#246)',
+    (await fetch(`${BASE}/api/open-external`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: 'https://example.com/' }) })).status === 403);
+  const external = await fetch(`${BASE}/api/open-external`, { method: 'POST', headers: H, body: JSON.stringify({ url: 'https://example.com/path?one=1&two=2' }) });
+  const externalBody = await external.json();
+  check('an authenticated web link reaches the external opener in dry run (#246)', external.status === 200 &&
+    externalBody.opened === false && externalBody.url === 'https://example.com/path?one=1&two=2', JSON.stringify(externalBody));
+  for (const url of ['file:///C:/Windows/notepad.exe', 'javascript:alert(1)', 'mailto:test@example.com', '//example.com/',
+    'https://user:pass@example.com/', 'https://example.com/\nnext', 'https://example.com/' + 'x'.repeat(4096),
+    'https://example.com/' + '\u754c'.repeat(1000), { url: 'https://example.com/' }]) {
+    const response = await fetch(`${BASE}/api/open-external`, { method: 'POST', headers: H, body: JSON.stringify({ url }) });
+    const body = await response.json();
+    check('the external opener refuses a non-web, credentialed or invalid URL (#246)', response.status === 400 && body.code === 'EEXTERNALURL', JSON.stringify(body));
+  }
   // #196: Express's own errors (a malformed body, before any route) answer
   // with a short JSON message, never its HTML page and stack.
   const badBody = await fetch(`${BASE}/api/scan`, { method: 'POST', headers: H, body: '{"dir": ' });
@@ -2227,7 +2240,7 @@ try {
       else if (d.isFile() && /\.(m?js|cjs|jsx)$/.test(d.name)) sources.push(p);
     }
   };
-  for (const top of ['server', 'client', 'cli', 'scripts', 'desktop']) await walkSource(path.join(ROOT, top));
+  for (const top of ['server', 'client', 'shared', 'cli', 'scripts', 'desktop']) await walkSource(path.join(ROOT, top));
   const withInvisible = [];
   for (const p of sources) if (INVISIBLE.test(await fs.readFile(p, 'utf8'))) withInvisible.push(path.relative(ROOT, p));
   check('no source file holds an invisible formatting character; escapes are used instead (#192)',

@@ -323,6 +323,7 @@ export async function makeSessionFixture(smokeDir, proj) {
     path.join(appData, 'launches', `${PRIOR_LAUNCH_B.id}.json`),
     JSON.stringify({
       ...PRIOR_LAUNCH_B,
+      hud: { fields: ['version'], rows: 1 },
       dir: proj,
       sessionId: IDS.onDisk,
       createdAt: '2026-08-31T00:00:00.000Z',
@@ -396,9 +397,10 @@ async function statusLineShell() {
 }
 
 /** Runs a generated status line command with its JSON on stdin, as Claude Code would. */
-async function runStatusLine(command, json) {
-  const sh = await statusLineShell();
-  const r = spawnSync(sh.file, [...sh.args, command], { input: JSON.stringify(json), encoding: 'utf8', timeout: 15000, windowsHide: true });
+async function runStatusLine(command, json, { shell, columns = 80, lines = 24 } = {}) {
+  const sh = shell || await statusLineShell();
+  const r = spawnSync(sh.file, [...sh.args, command], { input: JSON.stringify(json), encoding: 'utf8', timeout: 15000, windowsHide: true,
+    env: { ...process.env, COLUMNS: String(columns), LINES: String(lines) } });
   return { shell: sh.name, status: r.status, stdout: r.stdout || '', stderr: r.stderr || r.error?.message || '' };
 }
 
@@ -779,6 +781,47 @@ export async function runLaunchChecks({ base, port, token, check, scanId, proj, 
   check('the status line command, run in a shell, prints the line LayerCake returns',
     sl.status === 0 && /ctx 42%/.test(sl.stdout) && /\$1\.23/.test(sl.stdout) && /5h 12%/.test(sl.stdout), `${sl.shell}: ${sl.stdout || sl.stderr}`);
 
+  // #242: preferences reach the real launch and generated shell command. Distinct
+  // choices ensure a default formatter cannot accidentally satisfy this check.
+  const hudPrefs = { claude: { fields: ['project', 'model', 'effort', 'thinking', 'context'], rows: 2 },
+    codex: { fields: ['git-branch', 'reasoning'], rows: 1 } };
+  const prefResult = await postRaw(base, '/api/prefs', { hud: hudPrefs }, H);
+  check('HUD defaults are saved independently by provider', prefResult.status === 200 &&
+    JSON.stringify(JSON.parse(prefResult.body).hud) === JSON.stringify(hudPrefs));
+  const restoredHud = await postRaw(ingestBase, `/ingest/${PRIOR_LAUNCH_B.id}/${PRIOR_LAUNCH_B.secret}/statusline`, {
+    session_id: '0bad0000-0000-4000-8000-000000000242', version: 'restored-hud', model: { display_name: 'not-the-default' },
+  });
+  check('a launch restored at server startup keeps its saved HUD (#242)', restoredHud.body === 'restored-hud', restoredHud.body);
+  const customLaunch = JSON.parse((await postRaw(base, '/api/launch', { scanId }, H)).body);
+  const customSettings = JSON.parse(await fs.readFile(customLaunch.settingsPath, 'utf8'));
+  const hudPayload = { session_id: customLaunch.sessionId, workspace: { project_dir: 'C:/sample/astral' },
+    model: { display_name: 'Model \u754c\ud83d\ude80' }, effort: { level: 'medium' }, thinking: { enabled: false },
+    context_window: { used_percentage: 0 } };
+  const shells = [await statusLineShell()];
+  if (process.platform === 'win32' && shells[0].name !== 'PowerShell') shells.push({ file: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-Command'], name: 'PowerShell' });
+  for (const shell of shells) {
+    const printed = await runStatusLine(customSettings.statusLine.command, hudPayload, { shell, columns: 40 });
+    check(`HUD fits two rows and receives Unicode/zero/false values through ${shell.name} (#242)`,
+      printed.status === 0 && printed.stdout.trim() === 'astral · Model \u754c\ud83d\ude80 · effort medium\nthinking off · ctx 0%', printed.stdout || printed.stderr);
+    const small = await runStatusLine(customSettings.statusLine.command, hudPayload, { shell, columns: 40, lines: 8 });
+    check(`HUD uses one row in a short ${shell.name} terminal (#242)`,
+      small.status === 0 && small.stdout.trim() === 'astral · Model \u754c\ud83d\ude80 · effort medium…', small.stdout || small.stderr);
+  }
+  await postRaw(base, '/api/prefs', { hud: { claude: { fields: ['version'], rows: 1 } } }, H);
+  const afterSave = JSON.parse((await get(base, '/api/prefs', H)).body);
+  check('saving Claude leaves the Codex default intact (#242)', JSON.stringify(afterSave.hud.codex) === JSON.stringify(hudPrefs.codex));
+  const frozen = await runStatusLine(customSettings.statusLine.command, { session_id: customLaunch.sessionId, model: { display_name: 'Kept model' }, version: 'not-this-version' });
+  check('an already-launched HUD retains its selection after defaults change (#242)', frozen.stdout.trim() === 'Kept model', frozen.stdout);
+  const noData = await runStatusLine(customSettings.statusLine.command, { session_id: customLaunch.sessionId });
+  check('unreported HUD fields are omitted rather than made zero (#242)', noData.status === 0 && !noData.stdout.trim(), noData.stdout);
+  // A reporting post rewrites its launch record. The layout must survive that
+  // rewrite so it can be restored on the next LayerCake start.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const savedLaunch = JSON.parse(await fs.readFile(customLaunch.settingsPath.replace('.settings.json', '.json'), 'utf8'));
+  check('the persisted launch retains its HUD after reporting (#242)', JSON.stringify(savedLaunch.hud) === JSON.stringify(hudPrefs.claude));
+  await postRaw(base, '/api/prefs', { hud: { claude: { fields: ['model', 'effort', 'context', 'cost', 'five-hour', 'weekly'], rows: 1 },
+    codex: { fields: ['model-with-reasoning', 'project-name', 'context-remaining', 'five-hour-limit', 'weekly-limit'], rows: 1 } } }, H);
+
   const hooks = [
     { hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' },
   ];
@@ -890,6 +933,14 @@ export async function runLaunchChecks({ base, port, token, check, scanId, proj, 
     before.health.context.window === 200_000, `window ${before.health.context.window}`);
   const priorSl = await prior('statusline', { session_id: lid, context_window: { used_percentage: 5, context_window_size: 200000 } });
   let ld = await session(lid);
+  check('a provider-reported context percentage is labelled separately from model capacity (#243)',
+    ld.health.context.percentageBasis === 'provider-reported' && ld.health.context.window === 200000 && ld.health.context.pct === 0.05,
+    JSON.stringify(ld.health.context));
+  for (const ttl of ['5m', '1h']) {
+    await prior('statusline', { session_id: lid, context_window: { used_percentage: 5, context_window_size: 200000 }, prompt_cache: { ttl } });
+    const cache = (await session(lid)).wrapped.statusline.promptCache;
+    check('documented prompt-cache TTL strings reach the session API (#243)', cache?.ttl === ttl, JSON.stringify(cache));
+  }
   check('a restored launch\'s report reaches the session view, not just a 200',
     priorSl.status === 200 && ld.health.context.source === 'status line (exact)' && Math.abs(ld.health.context.pct - 0.05) < 1e-9,
     JSON.stringify(ld.health.context));

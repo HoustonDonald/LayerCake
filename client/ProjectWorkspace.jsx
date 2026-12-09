@@ -69,7 +69,7 @@ async function loadOverlay(projectDir) {
 
 // Mounted workspaces keep navigation local. App owns terminal processes and
 // persists only lightweight navigation through the validated preferences API.
-export default function ProjectWorkspace({ project, active, terminals, terminalRules, updateTerminal,
+export default function ProjectWorkspace({ project, color, active, terminals, terminalRules, updateTerminal,
   register, onNavigate, onOpenTerminal, terminalRequest, onResumeProject, onConfigChanged, configRevision, onLaunchState }) {
   const dir = project.dir;
   const initial = useRef(project.navigation || {}).current;
@@ -442,7 +442,7 @@ export default function ProjectWorkspace({ project, active, terminals, terminalR
   }));
 
   return (
-    <section className="project-workspace" hidden={!active} aria-label={`Project ${dir}`}>
+    <section className="project-workspace" hidden={!active} aria-label={`Project ${dir}`} style={{ '--project': color }}>
       <header className="header">
         <div className="project-identity"><strong>{projectName(dir)}</strong><code>{lineage?.projectDir || dir}</code>
           {openTerminals.find((t) => t.branch)?.branch && <span className="chip">{openTerminals.find((t) => t.branch).branch}</span>}

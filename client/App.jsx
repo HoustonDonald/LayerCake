@@ -6,7 +6,8 @@ import OpenProjectDialog from './components/OpenProjectDialog.jsx';
 import ToolSettings, { ToolSelector } from './components/ToolSettings.jsx';
 import ToolUpdates from './components/ToolUpdates.jsx';
 import SessionNaming from './components/SessionNaming.jsx';
-import { projectKey, projectName, restoreProjects, MAX_PROJECTS } from './projects.js';
+import HudBuilder from './components/HudBuilder.jsx';
+import { projectColors, projectKey, projectName, restoreProjects, MAX_PROJECTS } from './projects.js';
 import { terminalTitle, toolLabel } from './sessionFormat.js';
 
 export default function App() {
@@ -249,6 +250,8 @@ export default function App() {
       : activeProject ? `${projectName(activeProject.dir)} · ${activeProject.dir} · LayerCake` : 'LayerCake';
   }, [activeProject?.dir, globalView]);
 
+  // Every open project's colour (#245), shared by its tab and its workspace.
+  const colors = projectColors(projects);
   return <div className="app">
     <header className="header app-toolbar">
       <div className="brand">Layer<span>Cake</span></div>
@@ -260,10 +263,13 @@ export default function App() {
       <div className="app-toolbar-spacer" />
       <button className={`btn${allSessions ? ' active' : ''}`} onClick={() => setAllSessions((v) => !v)} aria-expanded={allSessions}>All sessions ({running.length})</button>
       <button className={`btn${globalView === 'user' ? ' active' : ''}`} onClick={() => {
-        if (canLeave()) { setGlobalView((v) => v ? null : 'user'); setAllSessions(false); }
+        if (canLeave()) { setGlobalView((v) => v === 'user' ? null : 'user'); setAllSessions(false); }
       }}>User Settings</button>
+      <button className={`btn${globalView === 'hud' ? ' active' : ''}`} aria-expanded={globalView === 'hud'} onClick={() => {
+        if (canLeave()) { setGlobalView((v) => v === 'hud' ? null : 'hud'); setAllSessions(false); }
+      }}>HUD Builder</button>
     </header>
-    <ProjectTabs projects={projects} activeId={globalView ? null : activeId} terminals={running}
+    <ProjectTabs projects={projects} colors={colors} activeId={globalView ? null : activeId} terminals={running}
       onSelect={activate} onClose={requestClose} closingDisabled={Boolean(launching || pendingLaunches.size)} />
     {error && <div className="error-banner" role="alert">{error} <button className="btn btn-small" onClick={() => setError(null)}>Dismiss</button></div>}
     {allSessions && <section className="all-sessions" aria-label="All running sessions">
@@ -277,6 +283,7 @@ export default function App() {
         </section>;
       })}
     </section>}
+    <HudBuilder active={globalView === 'hud'} />
     {globalView === 'user' && <section className="project-workspace" aria-label="User Settings">
       <div className="project-notice">User settings are shared across projects. Project and managed settings can override these defaults.</div>
       <SessionNaming />
@@ -290,7 +297,7 @@ export default function App() {
       <p>Keep several projects open and switch between them while their sessions continue running.</p>
       <button className="btn btn-primary" disabled={!ready} onClick={() => setOpening(true)}>Open project</button>
     </div>}
-    {projects.map((project) => <ProjectWorkspace key={project.id} project={project}
+    {projects.map((project) => <ProjectWorkspace key={project.id} project={project} color={colors.get(project.id)}
       active={!globalView && activeId === project.id} terminals={terminals} terminalRules={terminalRules}
       updateTerminal={updateTerminal} register={register} onNavigate={onNavigate} onOpenTerminal={openTerminal}
       terminalRequest={terminalRequest?.projectId === project.id ? terminalRequest : null}

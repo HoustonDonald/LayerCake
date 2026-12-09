@@ -121,7 +121,7 @@ window and decides when the test's exe stops. A test of an exe built before it e
 redirect `LOCALAPPDATA` for that process instead.
 
 `npm start`, `npm run app` and `npm run smoke` build the client only when `public/index.html` is
-older than the newest of `client/`, `vite.config.js` and `desktop/layercake.ico`
+older than the newest of `client/`, `shared/`, `vite.config.js` and `desktop/layercake.ico`
 (`scripts/build-if-stale.js`, the one copy of that rule, #94), so a change to `server/` alone does
 not trigger a rebuild and does not need one. A rebuild empties `public/` first, so on Windows the
 check and the build hold a lock (a named pipe keyed by the tree), and runs started together on a
@@ -164,6 +164,7 @@ server/tool-use.js  provider-use coordination between updates and CLI operations
 server/powershell.js Windows PowerShell 5.1's path and the quoting for starting it; no imports, nothing at load
 server/build.js     which LayerCake this is (version, build time) and whether another is the same (#236); no imports
 server/ingest.js    /ingest/<launch>/<secret>/{statusline,hook} from launched sessions; state per session
+shared/hud.js       HUD field catalog, layout validation, sample data and Claude formatter shared with the builder
 server/castle.js    the Castle (#159, #160): picks sessions, merges hook and transcript events, the fold, the state
 server/castlemap.js the Castle's rooms (castle.json v2, read only, else the built-in typed map), room types, the glob matcher, command rules, git/gh recognition
 server/gitstate.js  the Sept's branch and unpushed count from .git, read as files (#186); never runs git
@@ -279,7 +280,8 @@ editor's existing discard/cancel guard. Preferences whitelist navigation fields 
 Ripple: this changes folder identity, foreground ordering, and persisted navigation. Consumers are
 the source UI, the executable's embedded UI, session launch/resume, and shared inherited config.
 Verification commands: `npm run smoke`, `npm run smoke:projects`, `npm run smoke:terminal`,
-`node scripts/smoke-projects-ui.mjs` (fixture and temporary jsdom setup in that script), and
+`node scripts/smoke-projects-ui.mjs` (requires `npm run smoke:projects -- --serve` in another terminal;
+temporary jsdom setup is in the script), and
 `npm run build:exe`. The DOM harness checks project routing with a terminal-view substitute; the
 terminal suite checks real fixture PTYs. Visual browser verification requires computer-use access.
 
@@ -484,7 +486,10 @@ started for, and that the unticked one is gone.
 **The processes LayerCake starts are few and fixed.** `launch.js` (wt.exe, or where it is missing
 Windows PowerShell 5.1 from its absolute System32 path running one encoded `Start-Process`, hidden,
 a 60 s timeout, #157), `summaries.js`
-(`claude -p`), `tool-updates.js` (the resolved CLI's fixed `--version`, `--help` and `update`
+(`claude -p`), `external.js` (authenticated, user-clicked HTTP/HTTPS links through Windows PowerShell
+5.1's fixed encoded `Start-Process -FilePath <quoted URL>`, hidden, 8 s timeout, 16 KiB output cap;
+rejects other schemes, credentials, controls and URLs over 4096 characters, #246),
+`tool-updates.js` (the resolved CLI's fixed `--version`, `--help` and `update`
 arguments for opt-in updates, neutral temporary working directory, bounded output and timeout;
 the CLI handles downloads and installation; absolute System32 `taskkill.exe /PID <spawned pid> /T /F`
 terminates its process tree on timeout or excessive output), `desktop/window.js` (the app window: Edge or Chrome with `APP_FLAGS`, falling back to
