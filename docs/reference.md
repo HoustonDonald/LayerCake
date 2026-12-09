@@ -787,6 +787,14 @@ The CLI's updater may contact its update service and modify its installation. No
 See the [Claude update documentation](https://code.claude.com/docs/en/setup#update-manually) and
 [Codex update documentation](https://learn.chatgpt.com/docs/cli/reference#codex-update).
 
+## External web links
+
+External HTTP/HTTPS links in rendered files, replies and terminal OSC 8 links open through Windows
+in the user's default browser, including modified and middle clicks. They do not open a web page in
+LayerCake's isolated app profile (#246). The authenticated opener rejects other schemes, URLs with
+credentials, control characters and oversized URLs. An opener failure is shown rather than silently
+falling back to the app profile. Windows must have a working HTTP/HTTPS browser association.
+
 ## Codex configuration
 
 Choose **User Settings** and **Codex** to inspect user defaults without a project scan. In
@@ -844,7 +852,15 @@ Otherwise it stays in its originating project, visible from its project tab and 
 
 Claude Code tabs have a warm tint and Codex tabs a cool tint, with matching provider symbols and
 text labels. The top stripe still identifies the individual session; waiting tabs retain their
-amber highlight.
+amber highlight. The selected tab has side borders in the project's colour and opens onto a line of
+that colour; the other tabs are dimmed unless they are waiting.
+
+Each project has a **colour** starting from a hash of its folder path. Open projects take colours
+in tab order, using the next free colour on a collision; closing an earlier colliding project can
+therefore change another project's colour. It marks the project tab, the left edge of the project's header, and a frame around the
+session terminal whose widest band runs under the terminal, near the line you type on. Eight colours
+are used, none of them a state colour (waiting amber, working green, error red), so two projects can
+share one once the palette is exhausted. The folder label remains the project's identity.
 
 The dot on a tab is the session's state. Hover a tab for the detail and for the rule that produced
 it; the rules are served with the states (`/api/terminal-states`).
@@ -1077,6 +1093,47 @@ name** for that chat.
   reply is streaming waits for that reply to finish and is checked again. Its usage stays recorded.
 - Turning the feature off stops further calls and keeps the names already made.
 
+### HUD Builder
+
+Open **HUD Builder** in the top toolbar. One screen has **Claude Code** and **Codex** tabs,
+each with its own saved layout, shared across projects. Select fields, use the up/down buttons
+to change their display order, and preview at 40, 80 or 120 terminal columns. **Show limited data**
+illustrates what happens when optional values are not reported. **Restore defaults** changes the
+draft; **Save Claude HUD** or **Save Codex HUD** saves that provider only. Drafts survive switching
+tabs or visiting another part of the page, but not reloading or closing the window.
+
+Saved choices apply to the next session started or resumed through LayerCake, including an
+external terminal launch. Existing launches keep their layout, including after a LayerCake restart.
+Attaching to an already-running background session preserves that session's configuration.
+Sessions started independently do not use these defaults. No provider configuration files are
+edited: preferences live in LayerCake's own data folder. A Claude session kept as LayerCake closes
+still starts without reporting, as described below, so its LayerCake HUD is absent.
+
+Claude's selectable fields include model, session effort, reported context percentage and capacity,
+five-hour/weekly usage and reset countdowns, estimated session cost, running time, lines changed,
+cache warmth/hit ratio, thinking, launch folder, worktree, output style and CLI version. Optional
+values disappear when unavailable; zero and false are displayed. Effort is the session setting,
+not a temporary subagent or skill override. Cost is a reported estimate, not a bill. The context
+percentage is Claude's reported value: its denominator can depend on Claude's version and
+auto-compaction settings, so the separate context-window field is not necessarily its denominator.
+Session detail likewise labels the status-line percentage as **reported**, and shows model capacity
+and last-API transcript tokens separately. Before Claude Code 2.1.336 the percentage used the model
+window; newer local sessions normally use the auto-compact window unless auto-compaction is off.
+
+Claude has a one-row default and an optional two-row maximum. The reporting command forwards
+the terminal's `COLUMNS` and `LINES` from either supported shell. The formatter reserves four columns
+for Claude's spacing, shortens a single long value, and omits fields that do not fit; an ellipsis
+marks overflow. Terminals under 12 rows use one row. Missing dimensions fall back to 80 by 24.
+There is no field-count limit beyond the available catalog. Preview and terminal use the same
+formatter, with terminal-cell widths for combining marks, common wide characters and emoji.
+
+Codex uses native `tui.status_line` fields and the built-in provider for that invocation. Choices
+include model/effort, context, usage limits, project/folder/branch, session name, run state,
+permissions/approval mode, token count and CLI version. Its preview is illustrative: Codex controls
+the final formatting, colors, wrapping and available space. Usage limits show remaining allowance
+in Codex and used percentage in Claude. No experimental custom provider is installed or enabled.
+Selecting no fields hides the custom HUD. HUD rendering makes no model calls.
+
 ### Starting Claude from LayerCake
 
 The Windows Terminal behavior below applies when **Open in Windows Terminal** is selected.
@@ -1122,7 +1179,7 @@ that "lasts one session and doesn't write to any file"); your own settings are n
 adds two things:
 
 - **A status line** that forwards Claude Code's status JSON to LayerCake with `curl.exe` and prints
-  the line LayerCake sends back (`LayerCake · ctx 42% · $1.23 · 5h 12% · cache warm`) under the
+  the line LayerCake sends back (for example `Opus 5.5 · effort high · ctx 42% · $1.23 · 5h 12%`) under the
   prompt. This is the only source of exact context use, cost, the 5-hour and weekly plan limits
   (Pro and Max) and prompt-cache warmth. It also re-runs every 15 seconds (`refreshInterval`), so
   a running session reports at least that often, except while a dialog such as a permission
@@ -1545,7 +1602,8 @@ that the castle sees.
   App Server is also asked for a thread's name and newest turns when an embedded Codex session
   completes a reply. The rest start only when you ask: `claude -p` for an AI summary, or for
   [automatic session names](#automatic-session-names) once you turn them on; the Codex App Server
-  for the Codex view and history; the installed CLI's version, help and update commands for optional CLI updates
+  for the Codex view and history; a fixed Windows PowerShell command opening user-clicked web links
+  in the default browser; the installed CLI's version, help and update commands for optional CLI updates
   (with `taskkill.exe` on Windows to stop an updater process tree exceeding its limits);
   and the chosen CLI for a session, in an embedded terminal, or in Windows Terminal
   (or, without it, a console window) (see [Sessions](#sessions)).

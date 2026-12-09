@@ -86,6 +86,11 @@ if (args.includes('app-server')) {
     if (line === 'fixture-pending') await hook('PreToolUse', { tool_name: 'Bash', tool_use_id: 'fixture-pending', tool_input: { command: 'npm run build' } });
     if (line === 'fixture-permission') await hook('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'npm run build' } });
     if (line === 'fixture-stop') await hook('Stop');
+    if (line === 'fixture-link') process.stdout.write('\x1b]8;;https://example.com/layercake-release-check\x07External link check\x1b]8;;\x07\r\n');
+    if (line === 'fixture-replay') {
+      for (let row = 0; row < 7000; row++) process.stdout.write(`Replay row ${String(row).padStart(4, '0')} -- output exceeding the retained replay buffer.\r\n`);
+      process.stdout.write('\x1b[36mREPLAY END marker\x1b[0m\r\n');
+    }
     // Delimiters distinguish our response from the terminal's local echo.
     console.log(`FIXTURE RECEIVED [${line}]`);
   }

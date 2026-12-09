@@ -28,7 +28,8 @@ import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import path from 'node:path';
 
-import { writeLaunch } from './appdata.js';
+import { readPrefs, writeLaunch } from './appdata.js';
+import { hudLayout } from '../shared/hud.js';
 import { STATUS_REFRESH_S, endLaunchSessions, registerLaunch } from './ingest.js';
 import { WINDOWS_POWERSHELL, encodeCommand, psQuote, psWildcardEscape, winArgQuote } from './powershell.js';
 import { CLAUDE_NOT_FOUND, resolveClaudeCommand } from './summaries.js';
@@ -66,10 +67,13 @@ const HOOK_TIMEOUT_S = 3;
  */
 export function buildSettings(base) {
   const hook = [{ hooks: [{ type: 'http', url: `${base}/hook`, timeout: HOOK_TIMEOUT_S }] }];
+  // Both supported shells expand double quotes. Bash supplies $COLUMNS; PowerShell
+  // supplies $env:COLUMNS. Send both spellings; ingest accepts only valid dimensions.
+  // The other shell's empty/literal header is ignored. No helper process is needed.
   return {
     statusLine: {
       type: 'command',
-      command: `curl.exe -s --max-time 1 -H "Content-Type: application/json" --data-binary "@-" "${base}/statusline"`,
+      command: `curl.exe -s --max-time 1 -H "Content-Type: application/json" -H "X-LayerCake-Columns: $COLUMNS" -H "X-LayerCake-Lines: $LINES" -H "X-LayerCake-PsColumns: $env:COLUMNS" -H "X-LayerCake-PsLines: $env:LINES" --data-binary "@-" "${base}/statusline"`,
       padding: 0,
       // Re-run on a timer as well as on events (docs: status line,
       // refreshInterval), so a running session is never silent for long and
@@ -209,7 +213,8 @@ async function prepareClaudePlan({ dir, port, resume = null, external = false })
   if (!port) return { sessionId, program: [...claude, ...args] };
   const base = `http://127.0.0.1:${port}/ingest/${id}/${secret}`;
   const settings = buildSettings(base);
-  const record = { id, secret, dir, sessionId, createdAt: new Date().toISOString() };
+  const hud = hudLayout('claude', (await readPrefs()).hud?.claude);
+  const record = { id, secret, dir, sessionId, hud, createdAt: new Date().toISOString() };
   const settingsPath = await writeLaunch(record, settings);
   registerLaunch(record);
 

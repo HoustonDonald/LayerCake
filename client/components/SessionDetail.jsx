@@ -38,7 +38,7 @@ function ContextGauge({ health }) {
       className="gauge"
       title={
         c.source === 'status line (exact)'
-          ? "Reported by Claude Code's status line for this launched session."
+          ? "Claude Code's reported percentage. Depending on its version and auto-compaction settings, this may use the auto-compact window rather than the full model capacity. The token count is from the last API call in the transcript."
           : `${c.rule}\nEstimated from the last API call in the transcript; it lags while a reply is still streaming.`
       }
     >
@@ -52,7 +52,9 @@ function ContextGauge({ health }) {
           )}
         </span>
         <span>
-          {tokens(c.tokens)} of {tokens(c.window)} ({Math.round(pct * 100)}%)
+          {c.source === 'status line (exact)'
+            ? `${Math.round(pct * 100)}% reported · model capacity ${tokens(c.window)} · last API ${tokens(c.tokens)}`
+            : `${tokens(c.tokens)} of ${tokens(c.window)} (${Math.round(pct * 100)}%)`}
         </span>
       </div>
       <div className="gauge-track">

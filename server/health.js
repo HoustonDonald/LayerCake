@@ -135,7 +135,8 @@ export function computeHealth(model, live, { now = Date.now(), mtimeMs = 0, wrap
     base,
     reasons,
     flags: [...flags],
-    context: { tokens, window, windowSource, pct, source, rule: CONTEXT_RULE },
+    context: { tokens, window, windowSource, pct, source,
+      percentageBasis: typeof exact?.usedPercentage === 'number' ? 'provider-reported' : 'model-capacity', rule: CONTEXT_RULE },
     states: HEALTH_STATES,
   };
 }

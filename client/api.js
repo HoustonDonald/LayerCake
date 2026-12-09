@@ -67,6 +67,12 @@ export function getPrefs() {
   return request('/api/prefs');
 }
 
+export function openExternalLink(url) {
+  return request('/api/open-external', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }),
+  });
+}
+
 export function savePrefs(patch) {
   return request('/api/prefs', {
     method: 'POST',

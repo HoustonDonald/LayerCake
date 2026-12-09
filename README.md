@@ -22,6 +22,8 @@ and shows you:
 - **Project workspaces:** switch project tabs while sessions keep running. The active project's full
   path stays visible; **All sessions** switches to a session and its project together.
 - **Codex:** user and project settings, instructions, skills, hooks, and local chat history.
+- **HUD Builder:** choose and preview separate Claude Code and Codex terminal status layouts,
+  applied to sessions you start or resume through LayerCake.
 - **The Castle:** a live picture of both tools at work, where each part of your checkout is a room
   that lights up as sessions work in it.
 
@@ -52,6 +54,9 @@ project, not made by or affiliated with Anthropic.
    Open more folders to work on several projects at once. **New session** starts in the selected project.
 
 Close the window to stop LayerCake.
+
+Web links from LayerCake open in your default browser. If an older LayerCake build left extra
+browser windows on its app profile, close those too before replacing the executable.
 
 To check your download, compare its SHA-256 with the one listed on the release page. In PowerShell:
 

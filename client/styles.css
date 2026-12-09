@@ -3436,3 +3436,77 @@ pre.code {
 .terminal-actions > .session-name,
 .terminal-actions > .session-name > .terminal-actions { display: contents; }
 .tool-update-result pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.hud-builder { overflow: auto; padding: 20px; }
+.hud-builder[hidden] { display: none; }
+.hud-heading h1 { margin: 0 0 8px; font-size: 22px; }
+.hud-heading p { margin: 8px 0; max-width: 1000px; }
+.hud-tabs { margin: 12px 0 20px; flex-shrink: 0; }
+.hud-content { display: grid; grid-template-columns: minmax(250px, 1fr) minmax(320px, 1.5fr); gap: 28px; max-width: 1400px; }
+.hud-content h2 { font-size: 16px; margin: 0 0 10px; }
+.hud-content p { font-size: 13px; }
+.hud-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px; }
+.hud-fields label { display: flex; align-items: flex-start; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 5px; cursor: pointer; }
+.hud-fields input { margin-top: 3px; }
+.hud-fields strong { font-size: 13px; }
+.hud-fields small { display: block; color: var(--text-dim); margin-top: 4px; line-height: 1.4; }
+.hud-order { padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }
+.hud-order li { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 4px; font-size: 13px; }
+.hud-order li span { flex: 1; }
+.hud-option { display: flex; align-items: center; gap: 8px; margin: 12px 0; font-size: 13px; }
+.hud-preview-head { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
+.hud-preview-head h2 { flex: 1; margin: 0; }
+.hud-preview-head label { font-size: 13px; }
+.hud-builder select { padding: 5px; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--bg); color: var(--text); }
+.hud-preview-scroll { overflow-x: auto; padding: 2px; border-radius: 5px; background: #171b21; }
+.hud-preview { box-sizing: content-box; margin: 0; padding: 16px 10px; min-height: 1.5em; background: #171b21; color: #edf0f3; font: 13px/1.6 "Cascadia Mono", Consolas, monospace; white-space: pre; }
+.hud-save-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 20px; }
+@media (max-width: 800px) { .hud-content { grid-template-columns: minmax(0, 1fr); } }
+
+/* ---------- project colour and the selected session (#245) ---------- */
+
+/* Each project has its own colour (projectColor in projects.js), set as
+   --project on its tab and its workspace. Three colours, three meanings: the
+   project's frames the workspace, a session tab's top stripe is that session,
+   and the dot is its state. The heaviest band sits under the terminal, near
+   where the eye rests while typing, so the project registers without looking
+   up at the tabs. */
+.project-tab { border-top: 4px solid var(--project, var(--border-strong)); }
+.project-tab.selected {
+  border: 2px solid var(--project, var(--border-strong));
+  border-top-width: 4px;
+  border-bottom: 0;
+  background: color-mix(in srgb, var(--project, white) 14%, white);
+  box-shadow: none;
+}
+.project-workspace > .header { box-shadow: inset 8px 0 var(--project, transparent); padding-left: 22px; }
+.project-identity strong { color: var(--project, var(--accent)); }
+
+/* The frame goes on the pane, never on .terminal-screen: FitAddon sizes the
+   terminal from that element's computed height, which includes a border, so a
+   border there would push the last row out of view. */
+.project-workspace .terminal-pane {
+  border: 4px solid var(--project, var(--border-strong));
+  border-bottom-width: 14px;
+  border-radius: 6px;
+  padding: 8px 10px 0;
+}
+
+/* The selected session tab is outlined in the project's colour and opens onto
+   the strip's line of that colour, like the folder tab of the frame below; its
+   own session stripe gives way while it is selected. This cannot rest on the
+   background alone: a waiting tab keeps the same yellow selected or not.
+   Unselected tabs recede, except a waiting one, which must never be easy to
+   miss. */
+.project-workspace .session-tabs { border-bottom: 3px solid var(--project, var(--border)); }
+.session-tab.selected {
+  border: 3px solid var(--project, var(--border-strong));
+  border-top-width: 5px;
+  border-bottom: 0;
+  margin-bottom: -3px;
+  padding-bottom: 3px;
+  box-shadow: 0 -2px 6px rgba(0, 0, 0, 0.18);
+}
+.session-tab.selected .session-tab-name strong { font-size: 13px; }
+.session-tab:not(.selected):not(.history):not(.st-waiting) { opacity: 0.62; }
+.session-tab:not(.selected):not(.history):not(.st-waiting):hover { opacity: 1; }

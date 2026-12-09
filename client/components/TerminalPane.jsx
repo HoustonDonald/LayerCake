@@ -5,6 +5,7 @@ import '@xterm/xterm/css/xterm.css';
 import { terminalAction, watchTerminal } from '../api.js';
 import { terminalIdentity, terminalTitle } from '../sessionFormat.js';
 import SessionName from './SessionName.jsx';
+import { openWebLink } from '../external.js';
 
 export default function TerminalPane({ terminal, onUpdate, historyLabel, onOpenHistory, focusRequest }) {
   const container = useRef(null);
@@ -25,7 +26,13 @@ export default function TerminalPane({ terminal, onUpdate, historyLabel, onOpenH
     let size = '';
     let queue = Promise.resolve();
     const term = new Terminal({ cursorBlink: true, scrollback: 2000, fontSize: 14, convertEol: false,
-      fontFamily: '"Cascadia Mono", Consolas, monospace', theme: { background: '#171b21', foreground: '#edf0f3' } });
+      fontFamily: '"Cascadia Mono", Consolas, monospace', theme: { background: '#171b21', foreground: '#edf0f3' },
+      linkHandler: {
+        activate: (_event, url) => { void openWebLink(url).catch((err) => { if (alive) setError(err.message); }); },
+        hover: (_event, url) => { if (container.current) container.current.title = url; },
+        leave: () => container.current?.removeAttribute('title'),
+        allowNonHttpProtocols: false,
+      } });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(container.current);

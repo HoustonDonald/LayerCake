@@ -5,7 +5,7 @@
  * smoke had none, so a public/ built before a client change failed smoke
  * instead of being rebuilt.
  *
- * "What it is built from" is everything under client/, plus vite.config.js and
+ * "What it is built from" is everything under client/ and shared/, plus vite.config.js and
  * desktop/layercake.ico, which the favicon plugin reads (#60). A change to
  * either of those alone used to leave public/ stale.
  *
@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const bundle = path.join(root, 'public', 'index.html');
-const INPUTS = [path.join(root, 'client'), path.join(root, 'vite.config.js'), path.join(root, 'desktop', 'layercake.ico')];
+const INPUTS = [path.join(root, 'client'), path.join(root, 'shared'), path.join(root, 'vite.config.js'), path.join(root, 'desktop', 'layercake.ico')];
 
 /** Newest mtime of a file, or of any file under a folder. Unreadable entries are skipped: the build reports them. */
 function newestMtime(target) {
