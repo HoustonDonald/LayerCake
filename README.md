@@ -153,3 +153,5 @@ The other commands are listed in the [reference](docs/reference.md#requirements)
 - [Privacy statement](PRIVACY.md): local data, retention, third-party sharing and removal.
 - [Security policy](SECURITY.md): how to report a vulnerability.
 - [MIT License](LICENSE).
+- [Still Legacy](https://stilllegacy.com): the maintainer's site, including a
+  [write-up of LayerCake 1.5](https://stilllegacy.substack.com/p/layercake-15-the-configuration-viewer).
