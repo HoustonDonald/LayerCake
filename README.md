@@ -66,6 +66,9 @@ Get-FileHash .\LayerCake.exe
 
 ## What it does on your machine
 
+Read the [privacy statement](PRIVACY.md) for what LayerCake reads and stores, what can reach
+third parties, and what the maintainer receives.
+
 - **Stays local, and yours.** It serves its page on `127.0.0.1` only. LayerCake itself makes no
   network requests and sends no telemetry. What you start from it does reach Anthropic or OpenAI,
   through Claude Code or Codex and not through LayerCake: a session you start or resume, the
@@ -147,5 +150,6 @@ The other commands are listed in the [reference](docs/reference.md#requirements)
 
 - [Full reference](docs/reference.md): everything it scans, every view, and every known limit.
 - [Support](SUPPORT.md): what to expect, what is supported, and how to contribute.
+- [Privacy statement](PRIVACY.md): local data, retention, third-party sharing and removal.
 - [Security policy](SECURITY.md): how to report a vulnerability.
 - [MIT License](LICENSE).

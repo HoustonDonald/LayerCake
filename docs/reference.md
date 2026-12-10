@@ -1568,6 +1568,9 @@ that the castle sees.
 
 ## Network posture
 
+The [privacy statement](../PRIVACY.md) brings together the data read and stored by LayerCake,
+its retention/removal rules, and the information that can reach third parties or the maintainer.
+
 - Binds `127.0.0.1` only, never `0.0.0.0`.
 - LayerCake's own code makes no outbound network requests, and its own HTTP traffic stays on
   loopback. It has no telemetry. Optional CLI update checks run the installed tools' updaters.
