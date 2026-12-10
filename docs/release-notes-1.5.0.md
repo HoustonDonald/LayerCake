@@ -1,6 +1,6 @@
 # LayerCake 1.5.0 release notes
 
-Changes since [1.1.0](https://github.com/HoustonDonald/LayerCake/releases/tag/v1.1.0). Download [LayerCake 1.5.0](https://github.com/HoustonDonald/LayerCake/releases/tag/v1.5.0). The executable, checksums and third-party notices are attached to that release.
+Changes since [1.1.0](https://github.com/HoustonDonald/LayerCake/releases/tag/v1.1.0). [Download LayerCake 1.5.0](https://github.com/HoustonDonald/LayerCake/releases/tag/v1.5.0#user-content-downloads).
 
 LayerCake has grown from a Claude Code configuration explorer into a workspace for Claude Code and Codex. Open several projects, run sessions inside LayerCake, and see which project and task each session belongs to. The configuration lineage, safe editing and snapshots remain at the centre of it.
 
@@ -50,3 +50,9 @@ The [close-time session chooser](reference.md#closing-layercake-with-sessions-ru
 - Claude's reported context percentage can use a different denominator from the model capacity. Session detail labels the percentage as reported and shows capacity separately; the HUD uses the provider's reported value. Codex controls its own footer rendering and its preview is illustrative.
 
 The [v1.5.0 source tag](https://github.com/HoustonDonald/LayerCake/tree/v1.5.0) identifies the release source. Release evidence and remaining scope are recorded in [#248](https://github.com/HoustonDonald/LayerCake/issues/248).
+
+<a name="downloads"></a>
+
+## Downloads
+
+[Download LayerCake.exe for Windows](https://github.com/HoustonDonald/LayerCake/releases/download/v1.5.0/LayerCake.exe). Also available: [checksums](https://github.com/HoustonDonald/LayerCake/releases/download/v1.5.0/SHA256SUMS.txt) and [third-party notices](https://github.com/HoustonDonald/LayerCake/releases/download/v1.5.0/THIRD_PARTY_NOTICES.txt).
